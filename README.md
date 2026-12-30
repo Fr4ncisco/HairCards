@@ -29,6 +29,10 @@ npm run dev
 
 Values extend past the strand edges (except in `Alpha` and `Depth`) to avoid dark halos in mipmaps. The ZIP also holds a JSON file that reopens the design.
 
+## 3D cards
+
+The 3D view turns every card into a mesh with bend, twist and crossed planes. The GLB holds one object per card, in metres, with the pivot at the root and one shared material. Its normal map is always OpenGL, as glTF requires, whatever the format chosen for the ZIP.
+
 ## Code
 
 - `src/core`: strands, atlas layout and project format. No DOM.

@@ -1,5 +1,5 @@
-import { atlasHeight, columns, innerRect, type CardRect } from '../core/layout';
-import { REFERENCE_WIDTH, type MapName, type PackSource, type Project } from '../core/project';
+import { atlasHeight, columns, innerRect, meshRect, type CardRect } from '../core/layout';
+import { MESH_KEYS, REFERENCE_WIDTH, type MapName, type PackSource, type Project } from '../core/project';
 import { buildCard, FLOATS_PER_VERTEX } from '../core/strands';
 import * as S from './shaders';
 
@@ -7,7 +7,7 @@ const TILE = 512;
 
 interface Program { id: WebGLProgram; u: (name: string) => WebGLUniformLocation | null }
 interface Tex { id: WebGLTexture; w: number; h: number }
-interface Mesh { key: string; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; ibo: WebGLBuffer; count: number }
+interface Mesh { key: string; vao: WebGLVertexArrayObject; vbo: WebGLBuffer; ibo: WebGLBuffer; count: number; bounds: CardRect }
 
 /** Resolved maps at one resolution. Row 0 is the top of the atlas. */
 export interface Atlas {
@@ -81,11 +81,11 @@ export class HairRenderer {
     }
     project.cards.forEach((card, i) => {
       const rect = innerRect(this.rects[i], project.padding);
-      const key = JSON.stringify([{ ...card, name: '' }, rect]);
+      const key = JSON.stringify([card, rect], (k, v) => (k === 'name' || (MESH_KEYS as readonly string[]).includes(k) ? undefined : v));
       let m = this.meshes[i];
       if (m?.key === key) return;
       if (!m) {
-        m = this.meshes[i] = { key, vao: gl.createVertexArray()!, vbo: gl.createBuffer()!, ibo: gl.createBuffer()!, count: 0 };
+        m = this.meshes[i] = { key, vao: gl.createVertexArray()!, vbo: gl.createBuffer()!, ibo: gl.createBuffer()!, count: 0, bounds: rect };
         gl.bindVertexArray(m.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
@@ -102,8 +102,15 @@ export class HairRenderer {
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, g.indices, gl.DYNAMIC_DRAW);
       m.key = key;
       m.count = g.indices.length;
+      m.bounds = g.bounds;
     });
     gl.bindVertexArray(null);
+  }
+
+  /** Atlas area each card mesh shows, for the project last given to setProject. */
+  meshRects(): CardRect[] {
+    const { padding, mesh } = this.project;
+    return this.rects.map((col, i) => meshRect(col, padding, this.meshes[i].bounds, mesh.trimUv));
   }
 
   createAtlas(w: number, h: number): Atlas {

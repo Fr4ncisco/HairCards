@@ -16,6 +16,17 @@ export function columns(p: Project): CardRect[] {
   });
 }
 
+/** Atlas area a card mesh shows: the strands plus a small margin, or the whole usable column. */
+export function meshRect(col: CardRect, padding: number, bounds: CardRect, trim: boolean): CardRect {
+  if (!trim) return innerRect(col, padding);
+  // One pixel at the smallest atlas (512), which also covers the antialiased strand edge.
+  const m = 4 / REFERENCE_WIDTH;
+  return {
+    x0: Math.max(col.x0, bounds.x0 - m), x1: Math.min(col.x1, bounds.x1 + m),
+    y0: Math.max(col.y0, bounds.y0 - m), y1: Math.min(col.y1, bounds.y1 + m),
+  };
+}
+
 /** Area strands may occupy: the column minus half the padding on every side. */
 export function innerRect(col: CardRect, padding: number): CardRect {
   const pad = Math.min(padding / 2 / REFERENCE_WIDTH, (col.x1 - col.x0) * 0.25);

@@ -1,15 +1,17 @@
 import './ui/style.css';
 import {
-  CARD_PARAMS, COLOR_PARAMS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, createCard, defaultProject, parseProject, sanitizePrefix,
-  type CardParam, type ColorParam, type PackSource,
+  CARD_PARAMS, COLOR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, createCard, defaultProject, parseProject, sanitizePrefix,
+  type CardParam, type ColorParam, type MeshSettings, type PackSource,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
-import { exportZip } from './export/export';
+import { triangleCount } from './core/mesh';
+import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
 import { t, type TextKey } from './ui/i18n';
 import { Preview } from './ui/preview';
 import { Store } from './ui/store';
+import type { Shading, View3D } from './ui/view3d';
 
 const app = document.getElementById('app')!;
 
@@ -19,17 +21,30 @@ const GROUPS: [TextKey, CardParam[]][] = [
   ['g_clumping', ['clumps', 'clumpRoot', 'clumpTip']],
   ['g_shape', ['waveAmp', 'waveFreq', 'curl', 'frizz', 'flyaways']],
 ];
-const UNITLESS = new Set<string>(['count', 'clumps', 'waveFreq', 'seed', 'width']);
-const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl' };
+const MESH_GROUPS: [TextKey, CardParam[]][] = [
+  ['g_size', ['meshLength', 'meshWidth', 'tipWidth']],
+  ['g_bend', ['bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles']],
+  ['g_topology', ['segLength', 'segWidth', 'planes']],
+];
+const UNITS: Partial<Record<CardParam, string>> = {
+  thickness: 'px', meshLength: 'cm', meshWidth: 'cm', bend: '°', twist: '°', cup: '°',
+};
+const UNITLESS = new Set<string>(['count', 'clumps', 'waveFreq', 'seed', 'width', 'meshWaveCycles', 'segLength', 'segWidth', 'planes']);
+const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl', meshWidth: 'h_meshWidth', bendPos: 'h_bendPos', planes: 'h_planes' };
+const isMeshKey = (k: CardParam) => (MESH_KEYS as readonly CardParam[]).includes(k);
 
 function start(): void {
   const store = new Store();
   const canvas = h('canvas', {});
   const renderer = new HairRenderer(canvas);
   const preview = new Preview(canvas, renderer, () => store.project, (i, toggle) => pick(i, toggle ? 'toggle' : 'one'));
-  let tab: 'card' | 'color' | 'atlas' = 'card';
+  let tab: 'card' | 'mesh' | 'color' | 'atlas' = 'card';
   let busy = false;
   let editMode: EditMode = 'offset';
+  let view3d: View3D | null = null;
+  let in3d = false;
+  let shading: Shading = 'material';
+  let onlySelected = false;
 
   const status = h('span', { className: 'status', role: 'status' });
   const cardCount = h('input', { type: 'number', min: '1', max: String(MAX_CARDS), step: '1', 'aria-label': t('cardCount'), title: t('cardCount') });
@@ -41,6 +56,9 @@ function start(): void {
   const cardList = h('div', { className: 'cards' });
   const cardTools = h('div', { className: 'tools' });
   const mapBar = h('div', { className: 'maps', role: 'group', 'aria-label': 'Map' });
+  const stage = h('div', { className: 'stage' }, preview.el);
+  const trisLabel = h('span', {});
+  const lightBox = h('label', { className: 'light' });
   const panel = h('div', { className: 'panel' });
   const tabs = h('div', { className: 'tabs' });
   const undoBtn = h('button', { onclick: () => { store.undo(); changed(); } }, t('undo'));
@@ -65,6 +83,47 @@ function start(): void {
   });
 
   const live = () => preview.invalidate();
+  /** Rebuilds the 3D cards. Cheap: the textures are not touched. */
+  const meshLive = () => {
+    if (!in3d || !view3d) return;
+    renderer.setProject(store.project);
+    view3d.setShading(shading);
+    view3d.setCards(store.project, renderer.meshRects(), preview.selection, onlySelected);
+  };
+  const countTris = () => {
+    const sum = (ids: Iterable<number>) => [...ids].reduce((s, i) => s + triangleCount(store.project.cards[i]), 0);
+    const all = sum(store.project.cards.keys());
+    trisLabel.textContent = `${all} ${t('triangles')} (${sum(preview.selection)} ${t('selectedTris')})`;
+  };
+  async function setMode(to3d: boolean): Promise<void> {
+    if (to3d === in3d) return;
+    if (to3d && !view3d) {
+      status.textContent = `${t('loading3d')}…`;
+      try {
+        const { View3D } = await import('./ui/view3d');
+        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'));
+        view3d.setBackground(preview.back);
+        stage.append(view3d.el);
+        status.textContent = '';
+      } catch (e) {
+        status.textContent = `${t('failed3d')}: ${(e as Error).message}`;
+        return;
+      }
+    }
+    in3d = to3d;
+    preview.el.hidden = to3d;
+    view3d!.el.hidden = !to3d;
+    preview.onAtlas = to3d ? (a) => {
+      const read = (map: 'BaseColor' | 'Normal') => { renderer.compose(a, map, store.project.packed, false); return renderer.readOut(a); };
+      view3d!.setTextures(a.w, a.h, read('BaseColor'), read('Normal'));
+      meshLive();
+    } : null;
+    if (to3d && tab === 'card') tab = 'mesh';
+    if (!to3d && tab === 'mesh') tab = 'card';
+    drawChrome();
+    drawPanel();
+    live();
+  }
   const commit = () => {
     store.commit();
     if (!store.storageOk) status.textContent = t('saveFailed');
@@ -80,7 +139,7 @@ function start(): void {
     live();
   };
   const selectOnly = (...ids: number[]) => { preview.selection = new Set(ids); preview.selected = ids[0]; };
-  const showSelection = () => { tab = 'card'; drawChrome(); drawPanel(); preview.refresh(); };
+  const showSelection = () => { if (tab !== 'mesh') tab = in3d ? 'mesh' : 'card'; drawChrome(); drawPanel(); preview.refresh(); meshLive(); };
   const pickAll = () => { preview.selection = new Set(store.project.cards.keys()); showSelection(); };
   const pick = (i: number, how: 'one' | 'toggle' | 'range') => {
     const sel = preview.selection;
@@ -106,14 +165,14 @@ function start(): void {
     cardList.replaceChildren(...cards.map((c, i) => h('button', {
       className: 'card', 'aria-pressed': String(preview.selection.has(i)), title: t('h_select'),
       onclick: (e: MouseEvent) => pick(i, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one'),
-    }, h('b', {}, c.name), h('span', {}, `${c.count} ${t('strands')}`))));
+    }, h('b', {}, c.name), h('span', {}, in3d ? `${triangleCount(c)} tris` : `${c.count} ${t('strands')}`))));
 
     /** Inserts after the last selected card and selects the new ones. */
     const insert = (...added: typeof cards) => {
       const at = picked[picked.length - 1] + 1;
       cards.splice(at, 0, ...added);
       selectOnly(...added.map((_, i) => at + i));
-      tab = 'card';
+      if (tab !== 'mesh') tab = 'card';
       changed();
     };
     const move = (d: number) => { cards.splice(sel + d, 0, ...cards.splice(sel, 1)); selectOnly(sel + d); changed(); };
@@ -132,17 +191,34 @@ function start(): void {
       h('button', { disabled: picked.length > 1 || sel === cards.length - 1, title: t('moveRight'), 'aria-label': t('moveRight'), onclick: () => move(1) }, '→'),
     );
 
-    mapBar.replaceChildren(...MAPS.map((m) => h('button', {
+    countTris();
+    trisLabel.hidden = lightBox.hidden = !in3d;
+    const modes = h('div', { className: 'modes' }, ...[false, true].map((m) => h('button', {
+      'aria-pressed': String(in3d === m), onclick: () => void setMode(m),
+    }, t(m ? 'view3d' : 'texture'))));
+    if (in3d) {
+      mapBar.replaceChildren(modes, ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
+        'aria-pressed': String(shading === s), onclick: () => { shading = s; drawChrome(); meshLive(); },
+      }, t(s))), h('button', {
+        className: 'end', 'aria-pressed': String(onlySelected),
+        onclick: () => { onlySelected = !onlySelected; drawChrome(); meshLive(); view3d?.fit(); },
+      }, t('onlySelected')));
+    } else mapBar.replaceChildren(modes, ...MAPS.map((m) => h('button', {
       'aria-pressed': String(preview.map === m), onclick: () => { preview.map = m; drawChrome(); preview.refresh(true); },
     }, m)));
-    tabs.replaceChildren(...(['card', 'color', 'atlas'] as const).map((k) => h('button', {
+    tabs.replaceChildren(...(['card', 'mesh', 'color', 'atlas'] as const).map((k) => h('button', {
       'aria-pressed': String(tab === k), onclick: () => { tab = k; drawChrome(); drawPanel(); },
     }, k === 'atlas' ? t('output') : t(k))));
   }
 
   function drawPanel(): void {
     const p = store.project;
-    if (tab === 'card') {
+    const check = (k: keyof MeshSettings & ('trimUv' | 'roundNormals' | 'vertexColors' | 'inZip'), hint = '') => {
+      const box = h('input', { type: 'checkbox', checked: p.mesh[k] });
+      box.addEventListener('change', () => { p.mesh[k] = box.checked; commit(); meshLive(); });
+      return h('label', { className: 'check', title: hint }, box, t(k));
+    };
+    if (tab === 'card' || tab === 'mesh') {
       const card = p.cards[preview.selected];
       const ids = [...preview.selection].sort((a, b) => a - b);
       const picked = ids.map((i) => p.cards[i]);
@@ -151,8 +227,8 @@ function start(): void {
       let base: number[] | null = null;
       const param = (k: CardParam) => slider({
         label: t(k), hint: HINTS[k] && t(HINTS[k]), value: card[k], ...CARD_PARAMS[k],
-        unit: k === 'thickness' ? 'px' : UNITLESS.has(k) ? '' : '%',
-        onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); live(); },
+        unit: UNITS[k] ?? (UNITLESS.has(k) ? '' : '%'),
+        onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); if (isMeshKey(k)) meshLive(); else live(); },
         onCommit: () => { base = null; commit(); },
       });
       const name = h('input', { type: 'text', value: card.name, maxLength: 40 });
@@ -162,8 +238,10 @@ function start(): void {
           ? h('div', { className: 'multi' }, h('b', {}, `${picked.length} ${t('cardsSelected')}`),
             select<EditMode>(t('editMode'), editMode, [['offset', t('offset')], ['match', t('match')]], (v) => { editMode = v; }, t('h_editMode')))
           : h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
-        ...GROUPS.map(([title, keys]) => group(t(title), ...keys.map(param))),
-        group(t('g_layout'), param('width'), param('seed'),
+        ...(tab === 'mesh' ? MESH_GROUPS : GROUPS).map(([title, keys]) => group(t(title), ...keys.map(param))),
+        tab === 'mesh'
+          ? group(t('g_meshAll'), check('trimUv'), check('roundNormals', t('h_roundNormals')), check('vertexColors', t('h_vertexColors')))
+          : group(t('g_layout'), param('width'), param('seed'),
           h('button', { className: 'wide', onclick: () => { for (const c of picked) c.seed = randomSeed(); changed(); } }, `${t('randomSeed')} ${t('seed').toLowerCase()}`)),
       );
     } else if (tab === 'color') {
@@ -192,23 +270,28 @@ function start(): void {
           box.addEventListener('change', () => { p.exportMaps = MAPS.filter((x) => (x === m ? box.checked : p.exportMaps.includes(x))); commit(); });
           return h('label', {}, box, m);
         }))),
+        group(t('glbTitle'),
+          select(t('alphaMode'), p.mesh.alpha, [['mask', t('mask')], ['blend', t('blend')]], (v) => { p.mesh.alpha = v; commit(); meshLive(); }, t('h_alphaMode')),
+          select(t('textures'), p.mesh.embedTextures ? 'in' : 'out', [['in', t('embedded')], ['out', t('separate')]], (v) => { p.mesh.embedTextures = v === 'in'; commit(); }),
+          check('inZip'),
+          h('div', { className: 'tools glb' },
+            h('button', { onclick: () => void runGlb(false) }, t('exportGlbAll')),
+            h('button', { onclick: () => void runGlb(true) }, t('exportGlbSel')))),
       );
     }
   }
 
-  async function runExport(): Promise<void> {
+  const progress: Progress = (i, total, file) => { status.textContent = `${t('exporting')} ${file} (${i + 1}/${total})`; };
+
+  async function run(job: () => Promise<{ data: Uint8Array<ArrayBuffer>; name: string }>): Promise<void> {
     if (busy) return;
-    const p = store.project;
-    if (!p.exportMaps.length) { status.textContent = t('noMaps'); return; }
     busy = exportBtn.disabled = true;
-    const total = p.exportMaps.length;
-    const name = `${p.prefix}_${p.size}.zip`;
     status.textContent = `${t('zipping')}…`;
     try {
       await new Promise((r) => setTimeout(r, 30)); // let the status paint before the heavy work
-      const zip = await exportZip(renderer, p, (i, m) => { status.textContent = `${t('exporting')} ${m} (${i + 1}/${total})`; });
-      download(zip, name, 'application/zip');
-      status.textContent = `${t('exported')} ${name} (${(zip.length / 1048576).toFixed(1)} MB)`;
+      const { data, name } = await job();
+      download(data, name, name.endsWith('.zip') ? 'application/zip' : 'model/gltf-binary');
+      status.textContent = `${t('exported')} ${name} (${(data.length / 1048576).toFixed(1)} MB)`;
     } catch (e) {
       status.textContent = `${t('exportFailed')}: ${(e as Error).message}`;
     } finally {
@@ -217,8 +300,18 @@ function start(): void {
     }
   }
 
+  const runExport = async () => {
+    const p = store.project;
+    if (!p.exportMaps.length && !p.mesh.inZip) { status.textContent = t('noMaps'); return; }
+    await run(async () => ({ name: `${p.prefix}_${p.size}.zip`, data: await exportZip(renderer, p, progress) }));
+  };
+  const runGlb = (selected: boolean) => run(() => exportGlb(renderer, store.project, selected ? new Set(preview.selection) : undefined, progress));
+
   const backColor = h('input', { type: 'color', value: '#c8a58c', 'aria-label': t('custom') });
-  const setBack = (v: string) => { preview.back = v; preview.refresh(); };
+  const setBack = (v: string) => { preview.back = v; preview.refresh(); view3d?.setBackground(v); };
+  const light = h('input', { type: 'range', min: '-180', max: '180', value: '-40', 'aria-label': t('light') });
+  light.addEventListener('input', () => view3d?.setLight(Number(light.value)));
+  lightBox.append(t('light'), light);
   backColor.addEventListener('input', () => setBack(backColor.value));
 
   app.append(
@@ -231,9 +324,10 @@ function start(): void {
         undoBtn, redoBtn),
       status, exportBtn, file),
     h('aside', { className: 'left' }, h('div', { className: 'cardhead' }, h('h2', {}, t('cards')), cardCount, selectAll), cardList, cardTools),
-    h('main', {}, mapBar, preview.el,
+    h('main', {}, mapBar, stage,
       h('footer', {},
-        h('button', { onclick: () => preview.fit() }, t('fit')),
+        h('button', { onclick: () => (in3d ? view3d?.fit() : preview.fit()) }, t('fit')),
+        trisLabel, lightBox,
         h('span', { className: 'spacer' }),
         h('span', {}, t('background')),
         h('button', { onclick: () => setBack('checker') }, t('checker')),
@@ -256,7 +350,7 @@ function start(): void {
   drawChrome();
   drawPanel();
   live();
-  if (import.meta.env.DEV) Object.assign(window, { haircards: { store, renderer, preview, exportZip, changed } });
+  if (import.meta.env.DEV) Object.assign(window, { haircards: { store, renderer, preview, exportZip, changed, get view3d() { return view3d; } } });
 }
 
 const randomSeed = () => Math.floor(Math.random() * (CARD_PARAMS.seed.max + 1));

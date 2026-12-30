@@ -30,7 +30,24 @@ export const CARD_PARAMS = {
   frizz: { min: 0, max: 100, step: 1, def: 12 },
   flyaways: { min: 0, max: 100, step: 1, def: 5 },
   seed: { min: 0, max: 999999, step: 1, def: 1 },
+  // Mesh. Lengths in centimetres, angles in degrees.
+  meshLength: { min: 1, max: 100, step: 0.5, def: 25 },
+  meshWidth: { min: 0, max: 30, step: 0.1, def: 0 },
+  tipWidth: { min: 10, max: 150, step: 1, def: 100 },
+  bend: { min: -180, max: 180, step: 1, def: 25 },
+  bendPos: { min: 0, max: 100, step: 1, def: 50 },
+  twist: { min: -360, max: 360, step: 1, def: 0 },
+  cup: { min: 0, max: 180, step: 1, def: 30 },
+  meshWave: { min: 0, max: 100, step: 1, def: 0 },
+  meshWaveCycles: { min: 0, max: 8, step: 0.1, def: 2 },
+  segLength: { min: 1, max: 32, step: 1, def: 8 },
+  segWidth: { min: 1, max: 6, step: 1, def: 2 },
+  planes: { min: 1, max: 3, step: 1, def: 1 },
 } as const satisfies Record<string, Range>;
+/** Parameters that only shape the mesh; changing them leaves the textures untouched. */
+export const MESH_KEYS = [
+  'meshLength', 'meshWidth', 'tipWidth', 'bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles', 'segLength', 'segWidth', 'planes',
+] as const satisfies readonly (keyof typeof CARD_PARAMS)[];
 export type CardParam = keyof typeof CARD_PARAMS;
 export type Card = { name: string } & Record<CardParam, number>;
 
@@ -47,6 +64,12 @@ export type ColorSettings = { root: string; tip: string; accent: string } & Reco
 
 export const PADDING: Range = { min: 0, max: 64, step: 1, def: 16 };
 
+export interface MeshSettings {
+  trimUv: boolean; roundNormals: boolean; vertexColors: boolean;
+  alpha: 'mask' | 'blend'; embedTextures: boolean; inZip: boolean;
+}
+const MESH_DEFAULTS: MeshSettings = { trimUv: true, roundNormals: false, vertexColors: false, alpha: 'mask', embedTextures: true, inZip: false };
+
 export interface Project {
   version: number;
   prefix: string;
@@ -58,6 +81,7 @@ export interface Project {
   cards: Card[];
   packed: [PackSource, PackSource, PackSource, PackSource];
   exportMaps: MapName[];
+  mesh: MeshSettings;
 }
 
 export function createCard(name: string, overrides: Partial<Card> = {}): Card {
@@ -89,6 +113,7 @@ export function defaultProject(): Project {
     ],
     packed: ['AO', 'Root', 'ID', 'Alpha'],
     exportMaps: [...MAPS],
+    mesh: { ...MESH_DEFAULTS },
   };
 }
 
@@ -125,9 +150,11 @@ export function parseProject(input: unknown): Project {
     const src = (c ?? {}) as Partial<Card>;
     const card = createCard(typeof src.name === 'string' && src.name.trim() ? src.name.slice(0, 40) : `Card ${i + 1}`);
     for (const k of Object.keys(CARD_PARAMS) as CardParam[]) card[k] = clamp(src[k], CARD_PARAMS[k]);
-    for (const k of ['count', 'clumps', 'seed'] as const) card[k] = Math.round(card[k]);
+    for (const k of ['count', 'clumps', 'seed', 'segLength', 'segWidth', 'planes'] as const) card[k] = Math.round(card[k]);
     return card;
   });
+  const rawMesh = (raw.mesh ?? {}) as Partial<MeshSettings>;
+  const bool = (k: keyof MeshSettings) => (typeof rawMesh[k] === 'boolean' ? rawMesh[k] : MESH_DEFAULTS[k]) as boolean;
   const rawPacked: unknown[] = Array.isArray(raw.packed) ? raw.packed : [];
   return {
     version: PROJECT_VERSION,
@@ -140,5 +167,9 @@ export function parseProject(input: unknown): Project {
     cards,
     packed: def.packed.map((d, i) => oneOf(rawPacked[i], PACK_SOURCES, d)) as Project['packed'],
     exportMaps: Array.isArray(raw.exportMaps) ? MAPS.filter((m) => raw.exportMaps!.includes(m)) : def.exportMaps,
+    mesh: {
+      trimUv: bool('trimUv'), roundNormals: bool('roundNormals'), vertexColors: bool('vertexColors'),
+      alpha: oneOf(rawMesh.alpha, ['mask', 'blend'] as const, 'mask'), embedTextures: bool('embedTextures'), inZip: bool('inZip'),
+    },
   };
 }

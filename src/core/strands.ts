@@ -5,7 +5,7 @@ import type { CardRect } from './layout';
 /** x, y, z, tangent xyz, side, t, half width, id, tone, accent roll */
 export const FLOATS_PER_VERTEX = 12;
 
-export interface CardGeometry { vertices: Float32Array; indices: Uint32Array }
+export interface CardGeometry { vertices: Float32Array; indices: Uint32Array; bounds: CardRect }
 
 const TAU = Math.PI * 2;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -65,6 +65,7 @@ export function buildCard(card: Card, rect: CardRect): CardGeometry {
   const px = new Float32Array(ptsPer);
   const py = new Float32Array(ptsPer);
   const pz = new Float32Array(ptsPer);
+  const bounds: CardRect = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
   let vo = 0;
   let io = 0;
 
@@ -135,6 +136,11 @@ export function buildCard(card: Card, rect: CardRect): CardGeometry {
       tx /= l; ty /= l; tz /= l;
       const t = i / segments;
       const w = taper > 0 && t > 1 - taper ? Math.pow((1 - t) / taper, 0.7) : 1;
+      const hw = thick * w;
+      bounds.x0 = Math.min(bounds.x0, px[i] - hw);
+      bounds.x1 = Math.max(bounds.x1, px[i] + hw);
+      bounds.y0 = Math.min(bounds.y0, py[i] - hw);
+      bounds.y1 = Math.max(bounds.y1, py[i] + hw);
       for (let side = -1; side <= 1; side += 2) {
         vertices[vo++] = px[i];
         vertices[vo++] = py[i];
@@ -144,7 +150,7 @@ export function buildCard(card: Card, rect: CardRect): CardGeometry {
         vertices[vo++] = tz;
         vertices[vo++] = side;
         vertices[vo++] = t;
-        vertices[vo++] = thick * w;
+        vertices[vo++] = hw;
         vertices[vo++] = id;
         vertices[vo++] = tone;
         vertices[vo++] = accent;
@@ -156,5 +162,5 @@ export function buildCard(card: Card, rect: CardRect): CardGeometry {
       }
     }
   }
-  return { vertices, indices };
+  return { vertices, indices, bounds };
 }

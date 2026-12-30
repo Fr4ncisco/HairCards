@@ -14,6 +14,8 @@ export class Preview {
   /** Card shown in the panel. Always part of `selection`. */
   selected = 0;
   selection = new Set([0]);
+  /** When set, finished atlases go there instead of to this canvas (3D view). */
+  onAtlas: ((a: Atlas) => void) | null = null;
   /** Time of the last draft redraw, for profiling. */
   lastMs = 0;
   private markers = h('div', { className: 'markers' });
@@ -36,7 +38,7 @@ export class Preview {
 
   /** Only the map, the zoom or the selection changed. */
   refresh(recompose = false): void {
-    if (recompose && this.shown) this.compose(this.shown);
+    if (recompose && this.shown && !this.onAtlas) this.compose(this.shown);
     this.schedule();
   }
 
@@ -64,6 +66,7 @@ export class Preview {
       const fine = Math.min(FINE, this.renderer.maxSize);
       this.idle = window.setTimeout(() => { this.draw(fine); this.schedule(); }, 300);
     }
+    if (this.onAtlas) return;
     if (this.shown) this.renderer.view(this.shown, { ...this.view, back: this.back }, this.map === 'BaseColor');
     this.placeMarkers();
   }
@@ -82,8 +85,9 @@ export class Preview {
     }
     this.renderer.setProject(p);
     this.renderer.render(a);
-    this.compose(a);
     this.shown = a;
+    if (this.onAtlas) this.onAtlas(a);
+    else this.compose(a);
   }
 
   private compose(a: Atlas): void {
