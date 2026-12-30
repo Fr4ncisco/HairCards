@@ -5,7 +5,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from head_sdf import V, hairline, head, normal
+from head_sdf import V, angle, hairline, head, normal
 
 body = lambda p: head(p, ears=False)
 C = V(0, 4.0, -1.2)
@@ -85,6 +85,17 @@ def female():
         fall(0, th, 0.35, -10.0 + jit(0.4), 5.4)
     for th in np.linspace(56, 304, 12):
         fall(1, th, 0.85 + jit(0.1), -9.0 + jit(0.8), 4.4)
+    # dense base under the fringe, on both sides of the parting
+    for i in range(5):
+        z, k = 5.8 - i * 1.3, i / 4
+        out.append(strip(0, [
+            lift((part - 0.3, 11, z), 0.25, True), lift((0.8, 11, z + 0.5), 0.35, True), lift((3.4, 9.6, z + 0.1), 0.35, True),
+            lift((5.8, 7.0, z - 0.7), 0.35, True), lift((7.2, 3.4, z - 1.4), 0.35, True), lift((7.8, -1.0, z - 1.8), 0.35, False)], 3.8))
+    for i in range(3):
+        z = 5.4 - i * 1.6
+        out.append(strip(0, [
+            lift((part + 0.3, 11, z), 0.25, True), lift((-3.6, 9.6, z + 0.1), 0.35, True), lift((-5.8, 7.0, z - 0.5), 0.35, True),
+            lift((-7.2, 3.4, z - 1.2), 0.35, True), lift((-7.8, -1.0, z - 1.6), 0.35, False)], 3.8))
     # fringe: from the parting across the forehead, then down in front of the ear
     for i in range(6):
         z, off, k = 6.6 - i * 0.75, 0.45 + i * 0.13, i / 5
@@ -120,12 +131,12 @@ def male():
             P.append(lift((np.sin(a) * r, y, np.cos(a) * r - 1.2), off * (1 - 0.6 * t), True))
         out.append(strip(layer, P, width, 0.08))
 
-    angles = (61, 71, 97, 115, 135, 157, 180, 203, 225, 245, 263, 289, 299)
+    angles = (61, 71, 92, 115, 135, 157, 180, 203, 225, 245, 268, 289, 299)
     for th in angles:
         back = min(th, 360 - th) > 105
-        side(0, th, hairline(min(th, 360 - th)) + 6.5, -1.4 if back else -0.2, 0.3, 2.8 if min(th, 360 - th) < 90 else 4.0)
+        side(0, th, hairline(min(th, 360 - th)) + 6.5, -1.4 if back else -0.2, 0.3, 2.8 if min(th, 360 - th) < 90 else 5.2)
     for th in angles:
-        side(0, th, 10.2, 3.2, 0.5, 4.4)
+        side(0, th, 10.2, 3.2, 0.5, 5.4)
 
     def top(layer, z, shift, high, width):
         """From the parting over the crown to the other side."""
@@ -139,8 +150,34 @@ def male():
     for i, z in enumerate(np.linspace(7.0, -6.0, 8)):
         top(1, z, 2.6, (0.8, 1.5, 1.9, 1.8, 1.5, 1.3, 1.1, 1.0)[i], 3.0)
     for z in np.linspace(5.8, -5.5, 5):  # near side of the parting
-        out.append(strip(1, [lift((part, 11, z), 0.3, True), lift((5.2, 9.4, z - 0.4), 0.8, True), lift((6.6, 7.0, z - 1.0), 0.8, True), lift((7.4, 4.4, z - 1.6), 0.5, True)], 3.4))
+        out.append(strip(1, [lift((part, 11, z), 0.3, True), lift((5.2, 9.4, z - 0.4), 0.8, True), lift((6.6, 7.0, z - 1.0), 0.8, True), lift((7.4, 4.4, z - 1.6), 0.5, True)], 4.2))
     return out
+
+
+def bare(strips):
+    """Points of the scalp that no strip passes over."""
+    g = [(t, e) for e in np.arange(-60, 90, 4) for t in np.arange(-180, 180, 4 / max(0.15, np.cos(np.radians(e))))]
+    Q = np.array([C + V(np.sin(t) * np.cos(e), np.sin(e), np.cos(t) * np.cos(e)) * 9.0 for t, e in np.radians(g)])
+    for _ in range(6):
+        Q = Q - normal(Q, body) * body(Q)[:, None]
+    a = angle(Q)
+    Q = Q[Q[:, 1] > hairline(a) + np.where(a > 95, 2.0, 0.6)]
+    hit = np.zeros(len(Q), int)
+    for s in strips:
+        P, N = np.array(s['points']), np.array(s['normals'])
+        u = np.linspace(0, 5, 61)
+        c = catmull(P, u)
+        tan = np.gradient(c, axis=0)
+        step = np.linalg.norm(tan, axis=1)
+        tan /= step[:, None]
+        n = catmull(N, u)
+        side = np.cross(n, tan)
+        side /= np.linalg.norm(side, axis=1)[:, None]
+        d = Q[:, None] - c[None]
+        # the outer edge of a card is mostly transparent, so only its middle counts
+        over = (np.abs((d * side).sum(-1)) < s['width'] * 0.4) & (np.abs((d * tan).sum(-1)) < step * 0.8) & (np.linalg.norm(d, axis=-1) < 5)
+        hit += over.any(1)
+    return Q, hit
 
 
 styles = {k: {'strips': f()} for k, f in (('female', female), ('male', male))}
@@ -149,3 +186,5 @@ json.dump(styles, open(path, 'w'), separators=(',', ':'))
 for k, s in styles.items():
     d = [body(catmull(np.array(x['points']), np.linspace(0, 5, 41))).min() for x in s['strips']]
     print('HAIR', k, len(s['strips']), 'strips, closest to skin', round(min(d), 2), 'cm')
+    Q, hit = bare(s['strips'])
+    print('HAIR   bare scalp points', (hit == 0).sum(), 'of', len(Q), 'single cover', (hit == 1).sum(), np.round(Q[hit == 0][:14], 1).tolist())
