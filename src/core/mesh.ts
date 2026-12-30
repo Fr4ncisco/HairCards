@@ -12,13 +12,13 @@ export interface CardMesh {
   width: number;
 }
 
-type V3 = [number, number, number];
+export type V3 = [number, number, number];
 const FINE = 256;
 const RAD = Math.PI / 180;
 
-const add = (a: V3, b: V3, k: number): V3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const unit = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+export const add = (a: V3, b: V3, k: number): V3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+export const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const unit = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
 export const triangleCount = (c: Card) => c.planes * c.segLength * c.segWidth * 2;
 
@@ -34,7 +34,6 @@ export function meshWidth(card: Card, uv: CardRect): number {
 export function buildMesh(card: Card, uv: CardRect, project: Pick<Project, 'aspect' | 'mesh'>): CardMesh {
   const length = card.meshLength / 100;
   const width = meshWidth(card, uv);
-  const { segLength, segWidth, planes } = card;
 
   // The centre line is integrated finely, so the shape does not depend on the segment count.
   const line: V3[] = [];
@@ -55,6 +54,35 @@ export function buildMesh(card: Card, uv: CardRect, project: Pick<Project, 'aspe
     return [a[0] + (b[0] - a[0]) * (f - i), a[1] + (b[1] - a[1]) * (f - i), a[2] + (b[2] - a[2]) * (f - i)];
   };
 
+  const e = 1 / FINE;
+  const frameAt = (t: number): Frame => {
+    const tan = unit(add(at(Math.min(1, t + e)), at(Math.max(0, t - e)), -1));
+    const front = cross(tan, [1, 0, 0]);
+    const roll = card.twist * RAD * t;
+    return {
+      centre: at(t),
+      side: add([Math.cos(roll), 0, 0], front, Math.sin(roll)),
+      face: add([-Math.sin(roll), 0, 0], front, Math.cos(roll)),
+    };
+  };
+  return sweep(card, uv, project, width, frameAt, createRng(subSeed(card.seed, 3, 0))());
+}
+
+/** Position along a strip: `side` runs across it, `face` points outwards. */
+export interface Frame { centre: V3; side: V3; face: V3 }
+
+/** Relative width along the card, including the tip shape. */
+export function widthFactor(card: Card, t: number): number {
+  const w = 1 + (card.tipWidth / 100 - 1) * t;
+  const s = card.tipStart / 100;
+  return card.tipShape && t > s ? w * Math.max(0.04, Math.pow(1 - (t - s) / (1 - s), 0.8)) : w;
+}
+
+/** Builds the surface of a strip that follows the given frames. */
+export function sweep(
+  card: Card, uv: CardRect, project: Pick<Project, 'aspect' | 'mesh'>, width: number, frameAt: (t: number) => Frame, random: number,
+): CardMesh {
+  const { segLength, segWidth, planes } = card;
   const perPlane = (segLength + 1) * (segWidth + 1);
   const positions = new Float32Array(perPlane * planes * 3);
   const normals = new Float32Array(perPlane * planes * 3);
@@ -62,7 +90,6 @@ export function buildMesh(card: Card, uv: CardRect, project: Pick<Project, 'aspe
   const uvs = new Float32Array(perPlane * planes * 2);
   const colors = new Float32Array(perPlane * planes * 4);
   const indices = new Uint16Array(triangleCount(card) * 3);
-  const random = createRng(subSeed(card.seed, 3, 0))();
   const cup = card.cup * RAD;
   const atlasH = atlasHeight(project);
   let v = 0;
@@ -72,14 +99,12 @@ export function buildMesh(card: Card, uv: CardRect, project: Pick<Project, 'aspe
     const base = v;
     for (let i = 0; i <= segLength; i++) {
       const t = i / segLength;
-      const centre = at(t);
-      const e = 1 / FINE;
-      const tan = unit(add(at(Math.min(1, t + e)), at(Math.max(0, t - e)), -1));
-      const roll = card.twist * RAD * t + (plane * Math.PI) / planes;
-      const front = cross(tan, [1, 0, 0]);
-      const side = add([Math.cos(roll), 0, 0], front, Math.sin(roll));
-      const face = add([-Math.sin(roll), 0, 0], front, Math.cos(roll));
-      const w = width * (1 + (card.tipWidth / 100 - 1) * t);
+      const f = frameAt(t);
+      const [c, n] = [Math.cos((plane * Math.PI) / planes), Math.sin((plane * Math.PI) / planes)];
+      const { centre } = f;
+      const side = add([f.side[0] * c, f.side[1] * c, f.side[2] * c], f.face, n);
+      const face = add([f.face[0] * c, f.face[1] * c, f.face[2] * c], f.side, -n);
+      const w = width * widthFactor(card, t);
       for (let j = 0; j <= segWidth; j++) {
         const s = (j / segWidth) * 2 - 1;
         const a = (s * cup) / 2;

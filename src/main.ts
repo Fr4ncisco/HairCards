@@ -1,15 +1,17 @@
 import './ui/style.css';
 import {
-  CARD_PARAMS, COLOR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, createCard, defaultProject, parseProject, sanitizePrefix,
-  type CardParam, type ColorParam, type MeshSettings, type PackSource,
+  CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, createCard, defaultProject, parseProject, sanitizePrefix,
+  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
+import { assemble } from './core/hair';
 import { triangleCount } from './core/mesh';
 import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
 import { t, type TextKey } from './ui/i18n';
 import { Preview } from './ui/preview';
+import { loadHairAssets, type HairAssets } from './ui/assets';
 import { Store } from './ui/store';
 import type { Shading, View3D } from './ui/view3d';
 
@@ -22,10 +24,13 @@ const GROUPS: [TextKey, CardParam[]][] = [
   ['g_shape', ['waveAmp', 'waveFreq', 'curl', 'frizz', 'flyaways']],
 ];
 const MESH_GROUPS: [TextKey, CardParam[]][] = [
-  ['g_size', ['meshLength', 'meshWidth', 'tipWidth']],
+  ['g_size', ['meshLength', 'meshWidth']],
+  ['tip', ['tipShape', 'tipStart', 'tipWidth']],
   ['g_bend', ['bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles']],
   ['g_topology', ['segLength', 'segWidth', 'planes']],
 ];
+/** Card settings a hairstyle takes from its own curves instead. */
+const CURVE_KEYS: CardParam[] = ['meshLength', 'meshWidth', 'bend', 'bendPos', 'twist', 'meshWave', 'meshWaveCycles'];
 const UNITS: Partial<Record<CardParam, string>> = {
   thickness: 'px', meshLength: 'cm', meshWidth: 'cm', bend: '°', twist: '°', cup: '°',
 };
@@ -43,6 +48,7 @@ function start(): void {
   let editMode: EditMode = 'offset';
   let view3d: View3D | null = null;
   let in3d = false;
+  let assets: HairAssets | null = null;
   let shading: Shading = 'material';
   let onlySelected = false;
 
@@ -88,13 +94,32 @@ function start(): void {
     if (!in3d || !view3d) return;
     renderer.setProject(store.project);
     view3d.setShading(shading);
-    view3d.setCards(store.project, renderer.meshRects(), preview.selection, onlySelected);
+    const pieces = assemble(store.project, renderer.meshRects(), assets?.styles ?? null);
+    const count = (list: typeof pieces) => list.reduce((s, x) => s + x.mesh.indices.length / 3, 0);
+    const picked = pieces.filter((x) => preview.selection.has(x.index));
+    trisLabel.textContent = `${count(pieces)} ${t('triangles')} (${count(picked)} ${t('selectedTris')})`;
+    view3d.setPieces(store.project, onlySelected ? picked : pieces, preview.selection, assets?.head ?? null);
   };
-  const countTris = () => {
-    const sum = (ids: Iterable<number>) => [...ids].reduce((s, i) => s + triangleCount(store.project.cards[i]), 0);
-    const all = sum(store.project.cards.keys());
-    trisLabel.textContent = `${all} ${t('triangles')} (${sum(preview.selection)} ${t('selectedTris')})`;
-  };
+  /** Downloads the head when the project needs it. False when it failed. */
+  async function needAssets(): Promise<boolean> {
+    if (assets || store.project.hair.style === 'cards') return true;
+    try {
+      assets = await loadHairAssets();
+      return true;
+    } catch (e) {
+      status.textContent = `${t('failed3d')}: ${(e as Error).message}`;
+      return false;
+    }
+  }
+  async function setStyle(style: typeof STYLES[number]): Promise<void> {
+    store.project.hair.style = style;
+    if (!await needAssets()) store.project.hair.style = 'cards';
+    tab = 'mesh';
+    commit();
+    drawPanel();
+    meshLive();
+    view3d?.fit();
+  }
   async function setMode(to3d: boolean): Promise<void> {
     if (to3d === in3d) return;
     if (to3d && !view3d) {
@@ -110,6 +135,7 @@ function start(): void {
         return;
       }
     }
+    if (to3d && !await needAssets()) store.project.hair.style = 'cards';
     in3d = to3d;
     preview.el.hidden = to3d;
     view3d!.el.hidden = !to3d;
@@ -137,6 +163,7 @@ function start(): void {
     commit();
     drawPanel();
     live();
+    if (in3d) void needAssets().then(meshLive);
   };
   const selectOnly = (...ids: number[]) => { preview.selection = new Set(ids); preview.selected = ids[0]; };
   const showSelection = () => { if (tab !== 'mesh') tab = in3d ? 'mesh' : 'card'; drawChrome(); drawPanel(); preview.refresh(); meshLive(); };
@@ -191,13 +218,15 @@ function start(): void {
       h('button', { disabled: picked.length > 1 || sel === cards.length - 1, title: t('moveRight'), 'aria-label': t('moveRight'), onclick: () => move(1) }, '→'),
     );
 
-    countTris();
     trisLabel.hidden = lightBox.hidden = !in3d;
     const modes = h('div', { className: 'modes' }, ...[false, true].map((m) => h('button', {
       'aria-pressed': String(in3d === m), onclick: () => void setMode(m),
     }, t(m ? 'view3d' : 'texture'))));
     if (in3d) {
-      mapBar.replaceChildren(modes, ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
+      const styles = h('div', { className: 'modes' }, ...STYLES.map((s) => h('button', {
+        'aria-pressed': String(store.project.hair.style === s), onclick: () => void setStyle(s),
+      }, t(`s_${s}`))));
+      mapBar.replaceChildren(modes, styles, ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
         'aria-pressed': String(shading === s), onclick: () => { shading = s; drawChrome(); meshLive(); },
       }, t(s))), h('button', {
         className: 'end', 'aria-pressed': String(onlySelected),
@@ -225,7 +254,18 @@ function start(): void {
       const lead = ids.indexOf(preview.selected);
       const many = picked.length > 1;
       let base: number[] | null = null;
-      const param = (k: CardParam) => slider({
+      const hair = p.hair;
+      const styled = tab === 'mesh' && hair.style !== 'cards';
+      const hairParam = (k: HairParam, label: TextKey) => slider({
+        label: t(label), value: hair[k], ...HAIR_PARAMS[k], unit: '%', onInput: (v) => { hair[k] = v; meshLive(); }, onCommit: commit,
+      });
+      const headBox = h('input', { type: 'checkbox', checked: hair.showHead });
+      headBox.addEventListener('change', () => { hair.showHead = headBox.checked; commit(); meshLive(); });
+      const param = (k: CardParam) => k === 'tipShape' ? select(t(k), String(card[k]), [['0', t('rectangular')], ['1', t('pointed')]], (v) => {
+        for (const c of picked) c.tipShape = Number(v);
+        commit();
+        meshLive();
+      }) : slider({
         label: t(k), hint: HINTS[k] && t(HINTS[k]), value: card[k], ...CARD_PARAMS[k],
         unit: UNITS[k] ?? (UNITLESS.has(k) ? '' : '%'),
         onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); if (isMeshKey(k)) meshLive(); else live(); },
@@ -238,7 +278,12 @@ function start(): void {
           ? h('div', { className: 'multi' }, h('b', {}, `${picked.length} ${t('cardsSelected')}`),
             select<EditMode>(t('editMode'), editMode, [['offset', t('offset')], ['match', t('match')]], (v) => { editMode = v; }, t('h_editMode')))
           : h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
-        ...(tab === 'mesh' ? MESH_GROUPS : GROUPS).map(([title, keys]) => group(t(title), ...keys.map(param))),
+        ...(styled ? [group(t('g_hair'), hairParam('length', 'hairLength'), hairParam('width', 'hairWidth'), hairParam('volume', 'hairVolume'),
+          h('label', { className: 'check', title: t('h_showHead') }, headBox, t('showHead')), h('p', { className: 'note' }, t('hairNote')))] : []),
+        ...(tab === 'mesh' ? MESH_GROUPS : GROUPS)
+          .map(([title, keys]) => [title, keys.filter((k) => !styled || !CURVE_KEYS.includes(k))] as const)
+          .filter(([, keys]) => keys.length)
+          .map(([title, keys]) => group(t(title), ...keys.map(param))),
         tab === 'mesh'
           ? group(t('g_meshAll'), check('trimUv'), check('roundNormals', t('h_roundNormals')), check('vertexColors', t('h_vertexColors')))
           : group(t('g_layout'), param('width'), param('seed'),
@@ -274,6 +319,7 @@ function start(): void {
           select(t('alphaMode'), p.mesh.alpha, [['mask', t('mask')], ['blend', t('blend')]], (v) => { p.mesh.alpha = v; commit(); meshLive(); }, t('h_alphaMode')),
           select(t('textures'), p.mesh.embedTextures ? 'in' : 'out', [['in', t('embedded')], ['out', t('separate')]], (v) => { p.mesh.embedTextures = v === 'in'; commit(); }),
           check('inZip'),
+          h('p', { className: 'note' }, `${t('glbShows')}: ${t(`s_${p.hair.style}`)}`),
           h('div', { className: 'tools glb' },
             h('button', { onclick: () => void runGlb(false) }, t('exportGlbAll')),
             h('button', { onclick: () => void runGlb(true) }, t('exportGlbSel')))),
@@ -300,12 +346,13 @@ function start(): void {
     }
   }
 
+  const exportAssets = async (needed: boolean) => (needed && store.project.hair.style !== 'cards' ? loadHairAssets() : null);
   const runExport = async () => {
     const p = store.project;
     if (!p.exportMaps.length && !p.mesh.inZip) { status.textContent = t('noMaps'); return; }
-    await run(async () => ({ name: `${p.prefix}_${p.size}.zip`, data: await exportZip(renderer, p, progress) }));
+    await run(async () => ({ name: `${p.prefix}_${p.size}.zip`, data: await exportZip(renderer, p, await exportAssets(p.mesh.inZip), progress) }));
   };
-  const runGlb = (selected: boolean) => run(() => exportGlb(renderer, store.project, selected ? new Set(preview.selection) : undefined, progress));
+  const runGlb = (selected: boolean) => run(async () => exportGlb(renderer, store.project, await exportAssets(true), selected ? new Set(preview.selection) : undefined, progress));
 
   const backColor = h('input', { type: 'color', value: '#c8a58c', 'aria-label': t('custom') });
   const setBack = (v: string) => { preview.back = v; preview.refresh(); view3d?.setBackground(v); };

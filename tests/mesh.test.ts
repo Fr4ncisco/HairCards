@@ -73,7 +73,8 @@ describe('mesh', () => {
     const old = JSON.parse(JSON.stringify(p));
     delete old.mesh;
     for (const c of old.cards) for (const k of MESH_KEYS) delete c[k];
-    expect(parseProject(old)).toEqual(p);
+    // Older cards keep the rectangular tip they were designed with.
+    expect(parseProject(old)).toEqual({ ...p, cards: p.cards.map((c) => ({ ...c, tipShape: 0 })) });
   });
 });
 

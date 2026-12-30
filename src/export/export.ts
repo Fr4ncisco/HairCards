@@ -1,8 +1,9 @@
 import { zipSync } from 'fflate';
-import { buildMesh, rowOffsets } from '../core/mesh';
+import { assemble, mergeMeshes } from '../core/hair';
 import type { MapName, Project } from '../core/project';
 import type { HairRenderer } from '../render/renderer';
-import { writeGlb } from './glb';
+import type { HairAssets } from '../ui/assets';
+import { writeGlb, type GlbSolid } from './glb';
 import type { PngJob, PngReply } from './png.worker';
 
 type Bytes = Uint8Array<ArrayBuffer>;
@@ -55,15 +56,34 @@ function glbJobs(p: Project): [MapJob, MapJob] {
   ];
 }
 
-function makeGlb(renderer: HairRenderer, p: Project, files: Files, only?: Set<number>): Bytes {
+const linear = (hex: string) => [1, 3, 5].map((i) => {
+  const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}) as [number, number, number];
+
+function headSolid(p: Project, { head }: HairAssets): GlbSolid {
+  return {
+    name: 'Head', positions: head.positions, normals: head.normals,
+    parts: [
+      { indices: head.skin, material: 'M_Head', color: linear('#a8a09a') },
+      { indices: head.scalp, material: 'M_Scalp', color: linear(p.color.root) },
+    ],
+  };
+}
+
+function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairAssets | null, only?: Set<number>): Bytes {
   renderer.setProject(p);
-  const rects = renderer.meshRects();
-  const ids = p.cards.map((_, i) => i).filter((i) => !only || only.has(i));
-  const meshes = ids.map((i) => buildMesh(p.cards[i], rects[i], p));
-  const xs = rowOffsets(meshes.map((m) => m.width));
+  const pieces = assemble(p, renderer.meshRects(), assets?.styles ?? null, only);
+  if (!pieces.length) throw new Error('The selected cards are not used in this hairstyle.');
+  const { style, showHead } = p.hair;
+  const styled = style !== 'cards';
   const [color, normal] = glbJobs(p).map((j) => j.file);
   const embed = p.mesh.embedTextures;
-  return writeGlb(meshes.map((mesh, k) => ({ name: p.cards[ids[k]].name, mesh, x: xs[k] })), {
+  const objects = styled
+    ? [{ name: style === 'female' ? 'Hair_Female' : 'Hair_Male', mesh: mergeMeshes(pieces.map((x) => x.mesh)), x: 0 }]
+    : pieces.map(({ index, mesh, x }) => ({ name: p.cards[index].name, mesh, x }));
+  return writeGlb(objects, {
+    solid: styled && showHead && assets ? headSolid(p, assets) : undefined,
     materialName: p.prefix.replace(/^T_/, 'M_'),
     alpha: p.mesh.alpha,
     vertexColors: p.mesh.vertexColors,
@@ -73,14 +93,14 @@ function makeGlb(renderer: HairRenderer, p: Project, files: Files, only?: Set<nu
 }
 
 /** Everything in one ZIP. PNGs are already compressed; storing them keeps it fast. */
-export async function exportZip(renderer: HairRenderer, project: Project, onProgress: Progress): Promise<Bytes> {
+export async function exportZip(renderer: HairRenderer, project: Project, assets: HairAssets | null, onProgress: Progress): Promise<Bytes> {
   const p = structuredClone(project);
   const jobs: MapJob[] = p.exportMaps.map((map) => ({ file: `${p.prefix}_${map}.png`, map, directx: p.normalFormat === 'directx' }));
   const wanted = new Set(jobs.map((j) => j.file));
   if (p.mesh.inZip) jobs.push(...glbJobs(p).filter((j) => !wanted.has(j.file)));
   const files = await renderMaps(renderer, p, jobs, onProgress);
   if (p.mesh.inZip) {
-    const glb = makeGlb(renderer, p, files);
+    const glb = makeGlb(renderer, p, files, assets);
     // Textures rendered only to be embedded do not need a loose copy.
     if (p.mesh.embedTextures) for (const f of Object.keys(files)) if (!wanted.has(f)) delete files[f];
     files[`${p.prefix}_Cards.glb`] = glb;
@@ -90,10 +110,10 @@ export async function exportZip(renderer: HairRenderer, project: Project, onProg
 }
 
 /** A single GLB, or a ZIP with the GLB and its two textures when they are kept separate. */
-export async function exportGlb(renderer: HairRenderer, project: Project, only: Set<number> | undefined, onProgress: Progress): Promise<{ data: Bytes; name: string }> {
+export async function exportGlb(renderer: HairRenderer, project: Project, assets: HairAssets | null, only: Set<number> | undefined, onProgress: Progress): Promise<{ data: Bytes; name: string }> {
   const p = structuredClone(project);
   const files = await renderMaps(renderer, p, glbJobs(p), onProgress);
-  const glb = makeGlb(renderer, p, files, only);
+  const glb = makeGlb(renderer, p, files, assets, only);
   const name = `${p.prefix}_Cards`;
   if (p.mesh.embedTextures) return { data: glb, name: `${name}.glb` };
   return { data: zipSync({ ...files, [`${name}.glb`]: glb }, { level: 0 }) as Bytes, name: `${name}.zip` };

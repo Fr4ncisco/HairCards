@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { CardRect } from '../core/layout';
-import { buildMesh, rowOffsets } from '../core/mesh';
+import type { HeadMesh, Piece } from '../core/hair';
 import type { Project } from '../core/project';
 import { ALPHA_CUTOFF } from '../export/glb';
 import { h } from './dom';
@@ -18,9 +17,11 @@ export class View3D {
   private sun = new THREE.DirectionalLight(0xffffff, 3);
   private group = new THREE.Group();
   private bars = new THREE.Group();
+  private head = new THREE.Group();
+  private scalpMaterial = new THREE.MeshStandardMaterial({ roughness: 0.9 });
   private map: THREE.DataTexture | null = null;
   private normal: THREE.DataTexture | null = null;
-  private material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.5, metalness: 0 });
+  private material = new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide, roughness: 0.5, metalness: 0, specularIntensity: 0.4 });
   private uvMaterial = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: uvGrid() });
   private wire = new THREE.MeshBasicMaterial({ color: 0xf3c9a8, wireframe: true });
   private barMaterial = new THREE.MeshBasicMaterial({ color: 0xd58a55 });
@@ -44,7 +45,12 @@ export class View3D {
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     const canvas = this.renderer.domElement;
     this.el = h('div', { className: 'viewport' }, canvas);
-    this.scene.add(this.group, this.bars, this.sun, new THREE.HemisphereLight(0xffffff, 0x6a5a50, 1.4));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.0012;
+    this.scene.add(this.group, this.bars, this.head, this.sun, new THREE.HemisphereLight(0xffffff, 0x6a5a50, 1.4));
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener('change', () => this.schedule());
     this.setLight(-40);
@@ -58,8 +64,8 @@ export class View3D {
       const r = canvas.getBoundingClientRect();
       const ray = new THREE.Raycaster();
       ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera);
-      const hit = ray.intersectObjects(this.group.children, false)[0];
-      if (hit) this.onPick(hit.object.userData.index as number, e.ctrlKey || e.metaKey || e.shiftKey);
+      const hit = ray.intersectObjects([...this.group.children, ...(this.head.visible ? this.head.children : [])], false)[0];
+      if (hit?.object.userData.index !== undefined) this.onPick(hit.object.userData.index as number, e.ctrlKey || e.metaKey || e.shiftKey);
     });
   }
 
@@ -83,7 +89,8 @@ export class View3D {
     this.schedule();
   }
 
-  setCards(project: Project, rects: CardRect[], selection: Set<number>, onlySelected: boolean): void {
+  setPieces(project: Project, pieces: Piece[], selection: Set<number>, head: HeadMesh | null): void {
+    const styled = project.hair.style !== 'cards';
     for (const o of this.group.children) (o as THREE.Mesh).geometry.dispose();
     for (const o of this.bars.children) (o as THREE.Mesh).geometry.dispose();
     this.group.clear();
@@ -96,10 +103,11 @@ export class View3D {
     this.material.alphaTest = mask ? ALPHA_CUTOFF : 0.01;
     this.material.depthWrite = mask;
 
-    const ids = project.cards.map((_, i) => i).filter((i) => !onlySelected || selection.has(i));
-    const meshes = ids.map((i) => buildMesh(project.cards[i], rects[i], project));
-    const xs = rowOffsets(meshes.map((m) => m.width));
-    meshes.forEach((m, k) => {
+    if (head && !this.head.children.length) this.addHead(head);
+    this.head.visible = styled && project.hair.showHead;
+    this.scalpMaterial.color.set(project.color.root);
+    this.sun.castShadow = styled;
+    pieces.forEach(({ index, mesh: m, x }) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
@@ -107,19 +115,20 @@ export class View3D {
       g.setAttribute('uv', new THREE.BufferAttribute(m.uvs, 2));
       g.setIndex(new THREE.BufferAttribute(m.indices, 1));
       const mesh = new THREE.Mesh(g, this.shading === 'uv' ? this.uvMaterial : this.material);
-      mesh.position.x = xs[k];
-      mesh.userData.index = ids[k];
+      mesh.position.x = x;
+      mesh.userData.index = index;
+      mesh.castShadow = mesh.receiveShadow = styled;
       this.group.add(mesh);
       if (this.shading === 'wire') {
         const wire = new THREE.Mesh(g, this.wire);
-        wire.position.x = xs[k];
-        wire.userData.index = ids[k];
+        wire.position.x = x;
+        wire.userData.index = index;
         this.group.add(wire);
       }
-      if (selection.has(ids[k])) {
+      if (!styled && selection.has(index)) {
         const t = Math.max(0.0006, m.width * 0.03);
         const bar = new THREE.Mesh(new THREE.BoxGeometry(m.width, t, t), this.barMaterial);
-        bar.position.set(xs[k], t * 2, 0);
+        bar.position.set(x, t * 2, 0);
         this.bars.add(bar);
       }
     });
@@ -127,11 +136,30 @@ export class View3D {
     this.schedule();
   }
 
+  private addHead(h3: HeadMesh): void {
+    const skin = new THREE.MeshStandardMaterial({ color: 0xa8a09a, roughness: 0.75 });
+    for (const [index, material] of [[h3.skin, skin], [h3.scalp, this.scalpMaterial]] as const) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(h3.positions, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(h3.normals, 3));
+      g.setIndex(new THREE.BufferAttribute(index, 1));
+      const mesh = new THREE.Mesh(g, material);
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.head.add(mesh);
+    }
+  }
+
   setShading(s: Shading): void { this.shading = s; }
 
   setLight(degrees: number): void {
     const a = (degrees * Math.PI) / 180;
-    this.sun.position.set(Math.sin(a), 0.6, Math.cos(a));
+    this.sun.position.set(Math.sin(a), 0.7, Math.cos(a));
+    const c = this.sun.shadow.camera;
+    c.left = c.bottom = -0.22;
+    c.right = c.top = 0.22;
+    c.near = 0.5;
+    c.far = 2;
+    c.updateProjectionMatrix();
     this.schedule();
   }
 
@@ -142,6 +170,7 @@ export class View3D {
 
   fit(): void {
     const box = new THREE.Box3().setFromObject(this.group);
+    if (this.head.visible) box.expandByObject(this.head);
     if (box.isEmpty() || !this.el.clientWidth) return;
     this.camera.aspect = this.el.clientWidth / this.el.clientHeight;
     this.camera.updateProjectionMatrix();

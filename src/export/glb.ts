@@ -1,7 +1,14 @@
 import type { CardMesh } from '../core/mesh';
 
 export interface GlbCard { name: string; mesh: CardMesh; x: number }
+/** Untextured object with one plain colour per part. */
+export interface GlbSolid {
+  name: string; positions: Float32Array; normals: Float32Array;
+  parts: { indices: Uint16Array; material: string; color: [number, number, number] }[];
+}
+
 export interface GlbOptions {
+  solid?: GlbSolid;
   materialName: string;
   alpha: 'mask' | 'blend';
   vertexColors: boolean;
@@ -59,8 +66,8 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
   const image = (src: Uint8Array | string, name: string) =>
     typeof src === 'string' ? { uri: encodeURI(src) } : { name, mimeType: 'image/png', bufferView: view(src) };
 
-  const names = uniqueNames(cards.map((c) => c.name));
-  const meshes = cards.map(({ mesh: m }, i) => ({
+  const names = uniqueNames([...cards.map((c) => c.name), ...(o.solid ? [o.solid.name] : [])]);
+  const meshes: { name: string; primitives: object[] }[] = cards.map(({ mesh: m }, i) => ({
     name: names[i],
     primitives: [{
       attributes: {
@@ -74,12 +81,20 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
       material: 0,
     }],
   }));
+  const nodes = cards.map((c, i) => ({ name: names[i], mesh: i, translation: [c.x, 0, 0] }));
+  if (o.solid) {
+    const s = o.solid;
+    const attributes = { POSITION: accessor(s.positions, 'VEC3', 3, 34962, true), NORMAL: accessor(s.normals, 'VEC3', 3, 34962) };
+    const name = names[cards.length];
+    meshes.push({ name, primitives: s.parts.map((p, i) => ({ attributes, indices: accessor(p.indices, 'SCALAR', 1, 34963), material: i + 1 })) });
+    nodes.push({ name, mesh: cards.length, translation: [0, 0, 0] });
+  }
   const images = [image(o.baseColor, `${o.materialName}_BaseColor`), image(o.normal, `${o.materialName}_Normal`)];
   const json = {
     asset: { version: '2.0', generator: 'HairCards' },
     scene: 0,
-    scenes: [{ nodes: cards.map((_, i) => i) }],
-    nodes: cards.map((c, i) => ({ name: names[i], mesh: i, translation: [c.x, 0, 0] })),
+    scenes: [{ nodes: nodes.map((_, i) => i) }],
+    nodes,
     meshes,
     materials: [{
       name: o.materialName,
@@ -87,7 +102,9 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
       ...(o.alpha === 'mask' ? { alphaMode: 'MASK', alphaCutoff: ALPHA_CUTOFF } : { alphaMode: 'BLEND' }),
       pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.5 },
       normalTexture: { index: 1 },
-    }],
+    }, ...(o.solid?.parts ?? []).map((p) => ({
+      name: p.material, pbrMetallicRoughness: { baseColorFactor: [...p.color, 1], metallicFactor: 0, roughnessFactor: 0.8 },
+    }))],
     textures: [{ source: 0, sampler: 0 }, { source: 1, sampler: 0 }],
     samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }],
     images, accessors, bufferViews: views, buffers: [{ byteLength: size }],

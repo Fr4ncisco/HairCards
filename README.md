@@ -33,9 +33,12 @@ Values extend past the strand edges (except in `Alpha` and `Depth`) to avoid dar
 
 The 3D view turns every card into a mesh with bend, twist and crossed planes. The GLB holds one object per card, in metres, with the pivot at the root and one shared material. Its normal map is always OpenGL, as glTF requires, whatever the format chosen for the ZIP.
 
+The view can also show two hairstyles on a mannequin head. The densest cards of the atlas go next to the skin and the sparsest on top. In that mode the GLB holds the hair as one object, plus the head if it is visible.
+
 ## Code
 
 - `src/core`: strands, atlas layout and project format. No DOM.
 - `src/render`: WebGL2 renderer and shaders.
 - `src/export`: PNG encoder and ZIP.
 - `src/ui`: interface. All text is in `src/ui/i18n.ts`.
+- `tools`: Blender scripts that generate the head (`build_head.py`) and the hairstyle curves (`build_hair.py`) in `src/assets`. Only needed to change them.
