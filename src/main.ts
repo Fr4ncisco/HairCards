@@ -14,6 +14,7 @@ import { Preview } from './ui/preview';
 import { loadHairAssets, type HairAssets } from './ui/assets';
 import { Store } from './ui/store';
 import type { Shading, View3D } from './ui/view3d';
+import { SUPPORT_URL } from './ui/links';
 
 const app = document.getElementById('app')!;
 
@@ -370,7 +371,8 @@ function start(): void {
         h('button', { onclick: () => download(JSON.stringify(store.project, null, 2), `${store.project.prefix}_project.json`, 'application/json') }, t('save')),
         undoBtn, redoBtn),
       status, exportBtn, file),
-    h('aside', { className: 'left' }, h('div', { className: 'cardhead' }, h('h2', {}, t('cards')), cardCount, selectAll), cardList, cardTools),
+    h('aside', { className: 'left' }, h('div', { className: 'cardhead' }, h('h2', {}, t('cards')), cardCount, selectAll), cardList, cardTools,
+      ...(SUPPORT_URL ? [h('a', { className: 'support', href: SUPPORT_URL, target: '_blank', rel: 'noopener noreferrer' }, t('support'))] : [])),
     h('main', {}, mapBar, stage,
       h('footer', {},
         h('button', { onclick: () => (in3d ? view3d?.fit() : preview.fit()) }, t('fit')),

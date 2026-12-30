@@ -2,7 +2,24 @@
 
 **[Open the app](https://fr4ncisco.github.io/HairCards/)**
 
-Browser tool that generates hair card texture atlases. Everything runs locally on the GPU (WebGL2); there is no server.
+Make hair for your game characters without leaving the browser. HairCards generates the textures and the 3D cards, and you control the strands, clumps, waves, curls and color with sliders.
+
+- **Nothing to install.** Open the page and start. No account is needed.
+- **Your designs stay with you.** Everything runs on your own GPU (WebGL2); there is no server.
+- **Ready for production.** Color, alpha, normal, depth, AO, flow and packed maps up to 4K, plus cards or a full hairstyle in GLB.
+- **Free and open source.** What you make with it is yours, also for commercial work.
+
+## Quick start
+
+1. Pick a card on the left and move the sliders on the right. Select several to edit them together.
+2. Press **3D** to see the cards, or try them on a head with **Female** and **Male**.
+3. Press **Export ZIP** for the textures, or **Export > Export all** for the GLB.
+
+GLB files were checked in Blender 5.2. Unreal Engine has not been tested yet.
+
+**Using an AI assistant?** Give it [llms.txt](https://fr4ncisco.github.io/HairCards/llms.txt). It explains the tool and the design format, so it can write a design that you load with **Open**.
+
+## How it works
 
 Strands are simulated as curves, and every map is drawn from those same curves, so all maps line up exactly. The same seed and settings always give the same design at any resolution.
 
@@ -46,3 +63,7 @@ The view can also show two hairstyles on a mannequin head. The densest cards of 
 - `src/export`: PNG encoder and ZIP.
 - `src/ui`: interface. All text is in `src/ui/i18n.ts`.
 - `tools`: Blender scripts that generate the head (`build_head.py`) and the hairstyle curves (`build_hair.py`) in `src/assets`. Only needed to change them.
+
+## License
+
+[MIT](LICENSE). The licenses of the bundled libraries are in [third-party-licenses.txt](public/third-party-licenses.txt).

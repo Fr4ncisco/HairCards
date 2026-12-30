@@ -1,5 +1,6 @@
 /** All interface text lives here. To add a language, add a table with the same keys. */
 const en = {
+  support: 'Support with PayPal',
   undo: 'Undo', redo: 'Redo', newProject: 'New', open: 'Open', save: 'Save', export: 'Export ZIP',
   confirmNew: 'Discard the current design and start a new one?',
   cards: 'Cards', add: 'Add', duplicate: 'Duplicate', remove: 'Delete', strands: 'strands',
