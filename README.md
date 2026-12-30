@@ -1,5 +1,7 @@
 # HairCards
 
+**[Open the app](https://fr4ncisco.github.io/HairCards/)**
+
 Browser tool that generates hair card texture atlases. Everything runs locally on the GPU (WebGL2); there is no server.
 
 Strands are simulated as curves, and every map is drawn from those same curves, so all maps line up exactly. The same seed and settings always give the same design at any resolution.
@@ -12,6 +14,8 @@ npm run dev
 ```
 
 `npm test` runs the tests and `npm run build` writes the static site to `dist/`.
+
+`npm run deploy` tests, builds and publishes the online page through the `gh-pages` branch.
 
 ## Maps
 
