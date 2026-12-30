@@ -113,71 +113,140 @@ def female():
     return out
 
 
-def male():
-    out = []
-    part = 3.4
-
-    def side(layer, theta, top, drop, off, width):
-        """Short hair running down and back, ending near the hairline."""
-        th = theta if theta <= 180 else 360 - theta
-        sgn = 1 if theta <= 180 else -1
-        end = hairline(th) + drop
-        back = 16 * np.clip((180 - th) / 60, 0, 1) if th > 100 else 5
-        P = []
-        for t in np.linspace(0, 1, 5):
-            y = top + (end - top) * t
-            a = np.radians((th + back * (t - 0.6)) * sgn)
-            r = 9.0 * np.sqrt(max(0.05, 1 - ((y - 4) / 9.5) ** 2)) if y > 4 else 8.5
-            P.append(lift((np.sin(a) * r, y, np.cos(a) * r - 1.2), off * (1 - 0.6 * t), True))
-        out.append(strip(layer, P, width, 0.08))
-
-    angles = (61, 71, 92, 115, 135, 157, 180, 203, 225, 245, 268, 289, 299)
-    for th in angles:
-        back = min(th, 360 - th) > 105
-        side(0, th, hairline(min(th, 360 - th)) + 6.5, -1.4 if back else -0.2, 0.3, 2.8 if min(th, 360 - th) < 90 else 5.2)
-    for th in angles:
-        side(0, th, 10.2, 3.2, 0.5, 5.4)
-
-    def top(layer, z, shift, high, width):
-        """From the parting over the crown to the other side."""
-        xs = (part, 1.6, -0.8, -3.4, -5.6, -7.0)
-        ys = (11, 12, 12, 11, 8.6, 5.6)
-        lifts = (0.25, high * 0.8, high, high * 0.85, high * 0.5, 0.35)
-        out.append(strip(layer, [lift((x, y, z + shift * (i / 5) ** 0.8 * -1), o, True) for i, (x, y, o) in enumerate(zip(xs, ys, lifts))], width))
-
-    for i, z in enumerate(np.linspace(6.6, -7.0, 8)):
-        top(0, z, 1.6, (0.45, 0.9, 1.3, 1.3, 1.1, 0.9, 0.8, 0.7)[i], 3.6)
-    for i, z in enumerate(np.linspace(7.0, -6.0, 8)):
-        top(1, z, 2.6, (0.8, 1.5, 1.9, 1.8, 1.5, 1.3, 1.1, 1.0)[i], 3.0)
-    for z in np.linspace(5.8, -5.5, 5):  # near side of the parting
-        out.append(strip(1, [lift((part, 11, z), 0.3, True), lift((5.2, 9.4, z - 0.4), 0.8, True), lift((6.6, 7.0, z - 1.0), 0.8, True), lift((7.4, 4.4, z - 1.6), 0.5, True)], 4.2))
-    return out
-
-
-def bare(strips):
-    """Points of the scalp that no strip passes over."""
+def scalp_points():
     g = [(t, e) for e in np.arange(-60, 90, 4) for t in np.arange(-180, 180, 4 / max(0.15, np.cos(np.radians(e))))]
     Q = np.array([C + V(np.sin(t) * np.cos(e), np.sin(e), np.cos(t) * np.cos(e)) * 9.0 for t, e in np.radians(g)])
     for _ in range(6):
         Q = Q - normal(Q, body) * body(Q)[:, None]
     a = angle(Q)
-    Q = Q[Q[:, 1] > hairline(a) + np.where(a > 95, 2.0, 0.6)]
-    hit = np.zeros(len(Q), int)
-    for s in strips:
-        P, N = np.array(s['points']), np.array(s['normals'])
-        u = np.linspace(0, 5, 61)
-        c = catmull(P, u)
-        tan = np.gradient(c, axis=0)
-        step = np.linalg.norm(tan, axis=1)
-        tan /= step[:, None]
-        n = catmull(N, u)
-        side = np.cross(n, tan)
-        side /= np.linalg.norm(side, axis=1)[:, None]
-        d = Q[:, None] - c[None]
-        # the outer edge of a card is mostly transparent, so only its middle counts
-        over = (np.abs((d * side).sum(-1)) < s['width'] * 0.4) & (np.abs((d * tan).sum(-1)) < step * 0.8) & (np.linalg.norm(d, axis=-1) < 5)
-        hit += over.any(1)
-    return Q, hit
+    return Q[Q[:, 1] > hairline(a) + np.where(a > 95, 2.0, 0.6)]
+
+
+def covers(s, Q):
+    """Which points lie under a strip, for the worst case: narrow strips with pointed tips."""
+    P, N = np.array(s['points']), np.array(s['normals'])
+    u = np.linspace(0, 5, 61)
+    c = catmull(P, u)
+    tan = np.gradient(c, axis=0)
+    step = np.linalg.norm(tan, axis=1)
+    tan /= step[:, None]
+    side = np.cross(catmull(N, u), tan)
+    side /= np.linalg.norm(side, axis=1)[:, None]
+    tip = np.where(u > 2.5, np.clip(1 - (u - 2.5) / 2.5, 0, 1) ** 0.8, 1)
+    d = Q[:, None] - c[None]
+    # the outer edge of a card is mostly transparent, so only its middle counts
+    over = (np.abs((d * side).sum(-1)) < s['width'] * 0.36 * tip) & (np.abs((d * tan).sum(-1)) < step * 0.8) & (np.linalg.norm(d, axis=-1) < 5)
+    return over.any(1)
+
+
+def bare(strips):
+    """Scalp points and how many strips pass over each."""
+    Q = scalp_points()
+    return Q, sum(covers(s, Q).astype(int) for s in strips)
+
+
+def smooth(x, a, b):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+PART = 3.4
+
+
+def comb(P):
+    """Combing direction: away from the parting, turning back over the sides and down at the nape."""
+    x, y, z = P.T
+    away = np.where(x > PART, 1.0, -1.0)
+    s = np.abs(x - PART)
+    lateral = away * smooth(z, -7, -1) - 0.02 * x * smooth(z, -4, -8)
+    back = 0.3 + 0.9 * np.minimum(1, s / 7) + 0.7 * smooth(z, 3, -5)
+    down = 1.3 * smooth(y, 10, 4)
+    D = np.stack([lateral, -down, -back], -1)
+    n = normal(P, body)
+    D -= n * (D * n).sum(-1)[:, None]
+    return D / np.linalg.norm(D, axis=1)[:, None], n
+
+
+def trace(P, turn, sign=1, steps=40, h=0.35):
+    """Follows the combing direction over the skin. `turn` is the angle of each path in degrees at every step."""
+    out = [P]
+    for i in range(steps):
+        D, n = comb(P)
+        a = np.radians(turn[:, min(i, turn.shape[1] - 1)])[:, None]
+        D = D * np.cos(a) + np.cross(n, D) * np.sin(a)
+        P = P + D * h * sign
+        P = P - normal(P, body) * body(P)[:, None]
+        out.append(P)
+    return np.stack(out, 1)
+
+
+def locks(roots, layer, length, width, bend, off):
+    """Strips from the given roots. Every one gets its own angle, bend, length and width."""
+    n = len(roots)
+    t = np.linspace(-1, 1, 41)[None]
+    turn = rng.uniform(-bend, bend, (n, 1)) + rng.uniform(-bend, bend, (n, 1)) * t
+    paths = trace(roots, turn)
+    a = angle(paths.reshape(-1, 3))
+    limit = (hairline(a) - np.where(a > 105, 1.3, 0.7)).reshape(n, -1)
+    out = []
+    for path, lim in zip(paths, limit):
+        p0 = path[0]
+        cm = length * (1 + 0.5 * smooth(p0[1], 7, 11) * (p0[0] < PART)) * rng.uniform(0.8, 1.2)
+        k = min(int(cm / 0.35), 40)
+        low = np.nonzero(path[:, 1] < lim + jit(0.5))[0]
+        if len(low):
+            k = min(k, low[0])
+        if k < 8:
+            continue
+        path = path[:k + 1]
+        u = np.linspace(0, 1, len(path))
+        # the top stands up, more at the front and on the wide side of the parting
+        puff = 1.1 * smooth(path[:, 1], 7.5, 11) * smooth(path[:, 2], -8, 4) * np.where(p0[0] < PART, 1, 0.4)
+        o = 0.12 + (off + jit(0.12)) * u ** 0.6 + puff * np.sin(np.pi * np.minimum(u * 0.75 + 0.02, 1)) * rng.uniform(0.8, 1.2)
+        path = path + normal(path, body) * o[:, None]
+        out.append(strip(layer, path[np.linspace(0, len(path) - 1, 6).round().astype(int)], width * rng.uniform(0.8, 1.15), 0.08))
+    return out
+
+
+def male():
+    Q = scalp_points()
+    still = np.zeros((len(Q), 1))
+    # possible roots: a little upstream of every scalp point
+    S = Q[::3]
+    up = trace(S, still[::3], -1, 12)
+    roots = up[np.arange(len(S)), rng.integers(1, 12, len(S))]
+    a = angle(roots)
+    roots = np.where((roots[:, 1] > hairline(a) + np.where(a < 95, 0.45, -0.1))[:, None], roots, S)
+    pool = locks(roots, 0, 7.0, 4.6, 9, 0.4)
+    hits = np.array([covers(s, Q) for s in pool])
+    # base along the parting, where the hair of both sides separates
+    out = [strip(0, [lift((x, 12, z), 0.12 + 0.15 * i / 5, True) for i, z in enumerate(np.linspace(a, a - 6.5, 6))], 3.6, 0.08)
+           for x, a in ((PART - 0.5, 7.2), (PART + 0.6, 6.6), (PART, 3.0))]
+    left = 2 - sum(covers(s, Q).astype(int) for s in out)  # every point under two strips
+    while (left > 0).any() and len(out) < 62:
+        gain = (hits * np.where(left == 2, 1.0, 0.35) * (left > 0)).sum(1)
+        i = int(gain.argmax())
+        if gain[i] < 1:
+            break
+        out.append(pool[i])
+        left = left - hits[i]
+        hits[i] = False
+    # fine locks along the front hairline hide the square roots of the wide ones
+    edge = []
+    for th in np.radians(np.arange(-88, 89, 5.5)):
+        ys = np.linspace(-6, 12, 91)
+        R = np.stack([np.sin(th) * 9 + 0 * ys, ys, np.cos(th) * 9 + C[2] + 0 * ys], -1)
+        for _ in range(8):
+            R = R - normal(R, body) * body(R)[:, None]
+        gap = np.abs(R[:, 1] - hairline(angle(R)) - rng.uniform(-0.35, 0.3))
+        edge.append(R[gap.argmin()])
+    out += locks(np.array(edge), 1, 4.0, 1.7, 14, 0.3)
+    # loose locks on top, with more freedom
+    pick = Q[(Q[:, 1] > 7) & (np.abs(Q[:, 0] - PART) > 0.5)]
+    out += locks(pick[rng.choice(len(pick), 16, replace=False)], 1, 7.5, 2.8, 18, 0.8)
+    pick = Q[Q[:, 1] > 5]
+    out += locks(pick[rng.choice(len(pick), 8, replace=False)], 2, 7.0, 2.6, 24, 1.1)
+    return out
 
 
 styles = {k: {'strips': f()} for k, f in (('female', female), ('male', male))}
