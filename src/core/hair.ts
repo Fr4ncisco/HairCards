@@ -44,8 +44,8 @@ export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Proj
   const frameAt = (t: number): Frame => {
     const tan = unit(add(centre(Math.min(1, t + 0.02)), centre(Math.max(0, t - 0.02)), -1));
     const n = unit(catmull(strip.normals, Math.min(last, t * (project.hair.length / 100) * last)));
-    const side = unit(cross(tan, n));
-    return { centre: centre(t), side, face: cross(side, tan) };
+    const side = unit(cross(n, tan));
+    return { centre: centre(t), side, face: cross(tan, side) };
   };
   let length = 0;
   for (let i = 0, a = centre(0); i < 24; i++) {

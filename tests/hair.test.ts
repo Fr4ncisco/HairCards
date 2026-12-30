@@ -45,6 +45,21 @@ describe.each(['female', 'male'] as const)('%s', (style) => {
     }
   });
 
+  it('winds the triangles the same way as the normals', () => {
+    const { p, rects } = setup(style);
+    for (const { mesh: m } of assemble(p, rects, hs)) {
+      let sum = 0;
+      for (let i = 0; i < m.indices.length; i += 3) {
+        const [a, b, c] = [0, 1, 2].map((k) => m.positions.slice(m.indices[i + k] * 3, m.indices[i + k] * 3 + 3));
+        const [e, f] = [b.map((x, k) => x - a[k]), c.map((x, k) => x - a[k])];
+        const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+        const l = Math.hypot(...n) || 1;
+        sum += n.reduce((s, x, k) => s + (x / l) * m.normals[m.indices[i] * 3 + k], 0);
+      }
+      expect(sum / (m.indices.length / 3)).toBeGreaterThan(0.7);
+    }
+  });
+
   it('exports one hair object plus the head as valid glTF', async () => {
     const { p, rects } = setup(style);
     const png = encodePng(new Uint8Array(64), 4, 4, 4, true);
