@@ -34,6 +34,9 @@ export const CARD_PARAMS = {
   meshLength: { min: 1, max: 100, step: 0.5, def: 25 },
   meshWidth: { min: 0, max: 30, step: 0.1, def: 0 },
   tipWidth: { min: 10, max: 150, step: 1, def: 100 },
+  /** 0 rectangular, 1 pointed from tipStart on. */
+  tipShape: { min: 0, max: 1, step: 1, def: 0 },
+  tipStart: { min: 0, max: 90, step: 1, def: 50 },
   bend: { min: -180, max: 180, step: 1, def: 25 },
   bendPos: { min: 0, max: 100, step: 1, def: 50 },
   twist: { min: -360, max: 360, step: 1, def: 0 },
@@ -46,7 +49,7 @@ export const CARD_PARAMS = {
 } as const satisfies Record<string, Range>;
 /** Parameters that only shape the mesh; changing them leaves the textures untouched. */
 export const MESH_KEYS = [
-  'meshLength', 'meshWidth', 'tipWidth', 'bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles', 'segLength', 'segWidth', 'planes',
+  'meshLength', 'meshWidth', 'tipWidth', 'tipShape', 'tipStart', 'bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles', 'segLength', 'segWidth', 'planes',
 ] as const satisfies readonly (keyof typeof CARD_PARAMS)[];
 export type CardParam = keyof typeof CARD_PARAMS;
 export type Card = { name: string } & Record<CardParam, number>;
@@ -70,6 +73,17 @@ export interface MeshSettings {
 }
 const MESH_DEFAULTS: MeshSettings = { trimUv: true, roundNormals: false, vertexColors: false, alpha: 'mask', embedTextures: true, inZip: false };
 
+export const HAIR_PARAMS = {
+  length: { min: 60, max: 130, step: 1, def: 100 },
+  width: { min: 50, max: 150, step: 1, def: 100 },
+  volume: { min: 0, max: 100, step: 1, def: 0 },
+} as const satisfies Record<string, Range>;
+export type HairParam = keyof typeof HAIR_PARAMS;
+/** What the 3D view and the GLB show: the loose cards or a hairstyle on the head. */
+export const STYLES = ['cards', 'female', 'male'] as const;
+export type HairSettings = { style: (typeof STYLES)[number]; showHead: boolean } & Record<HairParam, number>;
+const hairDefaults = (): HairSettings => ({ style: 'cards', showHead: true, length: 100, width: 100, volume: 0 });
+
 export interface Project {
   version: number;
   prefix: string;
@@ -82,6 +96,7 @@ export interface Project {
   packed: [PackSource, PackSource, PackSource, PackSource];
   exportMaps: MapName[];
   mesh: MeshSettings;
+  hair: HairSettings;
 }
 
 export function createCard(name: string, overrides: Partial<Card> = {}): Card {
@@ -105,15 +120,16 @@ export function defaultProject(): Project {
       createCard('Dense A', { width: 16, count: 360, thickness: 3.4, clumps: 5, clumpTip: 45, seed: 11 }),
       createCard('Dense B', { width: 16, count: 340, thickness: 3.2, clumps: 6, clumpTip: 55, waveAmp: 14, seed: 22 }),
       createCard('Dense C', { width: 14, count: 300, thickness: 3, clumps: 4, clumpTip: 70, lengthVar: 35, seed: 33 }),
-      createCard('Medium A', { width: 13, count: 150, thickness: 2.6, clumps: 4, clumpTip: 75, lengthVar: 35, seed: 44 }),
-      createCard('Medium B', { width: 13, count: 130, thickness: 2.6, clumps: 5, clumpTip: 80, waveAmp: 18, seed: 55 }),
-      createCard('Sparse A', { width: 10, count: 45, clumps: 3, clumpTip: 70, lengthVar: 45, seed: 66 }),
-      createCard('Sparse B', { width: 10, count: 32, clumps: 2, clumpTip: 60, waveAmp: 22, lengthVar: 50, seed: 77 }),
+      createCard('Medium A', { tipShape: 1, width: 13, count: 150, thickness: 2.6, clumps: 4, clumpTip: 75, lengthVar: 35, seed: 44 }),
+      createCard('Medium B', { tipShape: 1, width: 13, count: 130, thickness: 2.6, clumps: 5, clumpTip: 80, waveAmp: 18, seed: 55 }),
+      createCard('Sparse A', { tipShape: 1, width: 10, count: 45, clumps: 3, clumpTip: 70, lengthVar: 45, seed: 66 }),
+      createCard('Sparse B', { tipShape: 1, width: 10, count: 32, clumps: 2, clumpTip: 60, waveAmp: 22, lengthVar: 50, seed: 77 }),
       createCard('Flyaways', { width: 8, count: 12, thickness: 1.8, clumps: 3, clumpTip: 15, frizz: 40, flyaways: 60, lengthVar: 60, seed: 88 }),
     ],
     packed: ['AO', 'Root', 'ID', 'Alpha'],
     exportMaps: [...MAPS],
     mesh: { ...MESH_DEFAULTS },
+    hair: hairDefaults(),
   };
 }
 
@@ -150,11 +166,16 @@ export function parseProject(input: unknown): Project {
     const src = (c ?? {}) as Partial<Card>;
     const card = createCard(typeof src.name === 'string' && src.name.trim() ? src.name.slice(0, 40) : `Card ${i + 1}`);
     for (const k of Object.keys(CARD_PARAMS) as CardParam[]) card[k] = clamp(src[k], CARD_PARAMS[k]);
-    for (const k of ['count', 'clumps', 'seed', 'segLength', 'segWidth', 'planes'] as const) card[k] = Math.round(card[k]);
+    for (const k of ['count', 'clumps', 'seed', 'segLength', 'segWidth', 'planes', 'tipShape'] as const) card[k] = Math.round(card[k]);
     return card;
   });
   const rawMesh = (raw.mesh ?? {}) as Partial<MeshSettings>;
   const bool = (k: keyof MeshSettings) => (typeof rawMesh[k] === 'boolean' ? rawMesh[k] : MESH_DEFAULTS[k]) as boolean;
+  const rawHair = (raw.hair ?? {}) as Partial<HairSettings>;
+  const hair = hairDefaults();
+  for (const k of Object.keys(HAIR_PARAMS) as HairParam[]) hair[k] = clamp(rawHair[k], HAIR_PARAMS[k]);
+  hair.style = oneOf(rawHair.style, STYLES, 'cards');
+  hair.showHead = rawHair.showHead !== false;
   const rawPacked: unknown[] = Array.isArray(raw.packed) ? raw.packed : [];
   return {
     version: PROJECT_VERSION,
@@ -171,5 +192,6 @@ export function parseProject(input: unknown): Project {
       trimUv: bool('trimUv'), roundNormals: bool('roundNormals'), vertexColors: bool('vertexColors'),
       alpha: oneOf(rawMesh.alpha, ['mask', 'blend'] as const, 'mask'), embedTextures: bool('embedTextures'), inZip: bool('inZip'),
     },
+    hair,
   };
 }
