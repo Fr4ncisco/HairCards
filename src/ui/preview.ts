@@ -11,10 +11,12 @@ export class Preview {
   readonly el: HTMLElement;
   map: MapName = 'BaseColor';
   back: 'checker' | string = 'checker';
+  /** Card shown in the panel. Always part of `selection`. */
   selected = 0;
+  selection = new Set([0]);
   /** Time of the last draft redraw, for profiling. */
   lastMs = 0;
-  private marker = h('div', { className: 'marker' });
+  private markers = h('div', { className: 'markers' });
   private atlases = new Map<string, Atlas>();
   private shown: Atlas | null = null;
   private view = { x: 0, y: 0, scale: 1 };
@@ -23,8 +25,8 @@ export class Preview {
   private frame = 0;
   private idle = 0;
 
-  constructor(private canvas: HTMLCanvasElement, private renderer: HairRenderer, private getProject: () => Project, private onPick: (i: number) => void) {
-    this.el = h('div', { className: 'viewport' }, canvas, this.marker);
+  constructor(private canvas: HTMLCanvasElement, private renderer: HairRenderer, private getProject: () => Project, private onPick: (i: number, toggle: boolean) => void) {
+    this.el = h('div', { className: 'viewport' }, canvas, this.markers);
     new ResizeObserver(() => this.resize()).observe(this.el);
     this.pointer();
   }
@@ -63,7 +65,7 @@ export class Preview {
       this.idle = window.setTimeout(() => { this.draw(fine); this.schedule(); }, 300);
     }
     if (this.shown) this.renderer.view(this.shown, { ...this.view, back: this.back }, this.map === 'BaseColor');
-    this.placeMarker();
+    this.placeMarkers();
   }
 
   private draw(w: number): void {
@@ -96,17 +98,20 @@ export class Preview {
     if (this.fitted) this.fit(); else this.schedule();
   }
 
-  private placeMarker(): void {
+  private placeMarkers(): void {
     const p = this.getProject();
-    const col = columns(p)[this.selected];
-    if (!col) return;
+    const cols = columns(p);
     const dpr = window.devicePixelRatio || 1;
     const { x, y, scale } = this.view;
-    Object.assign(this.marker.style, {
-      left: `${(x + col.x0 * scale) / dpr}px`, width: `${((col.x1 - col.x0) * scale) / dpr}px`,
-      top: `${y / dpr}px`, height: `${scale / p.aspect / dpr}px`,
-    });
-    this.marker.dataset.name = p.cards[this.selected].name;
+    this.markers.replaceChildren(...[...this.selection].filter((i) => cols[i]).map((i) => {
+      const el = h('div', { className: 'marker' });
+      Object.assign(el.style, {
+        left: `${(x + cols[i].x0 * scale) / dpr}px`, width: `${((cols[i].x1 - cols[i].x0) * scale) / dpr}px`,
+        top: `${y / dpr}px`, height: `${scale / p.aspect / dpr}px`,
+      });
+      if (i === this.selected) el.dataset.name = p.cards[i].name;
+      return el;
+    }));
   }
 
   private pointer(): void {
@@ -130,11 +135,11 @@ export class Preview {
       }
       last = p;
     });
-    this.canvas.addEventListener('pointerup', () => {
+    this.canvas.addEventListener('pointerup', (e) => {
       if (last && moved <= 4) {
         const u = (last.x - this.view.x) / this.view.scale;
         const i = columns(this.getProject()).findIndex((c) => u >= c.x0 && u < c.x1);
-        if (i >= 0) this.onPick(i);
+        if (i >= 0) this.onPick(i, e.ctrlKey || e.metaKey || e.shiftKey);
       }
       last = null;
     });

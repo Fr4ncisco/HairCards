@@ -3,6 +3,7 @@ import {
   CARD_PARAMS, COLOR_PARAMS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, createCard, defaultProject, parseProject, sanitizePrefix,
   type CardParam, type ColorParam, type PackSource,
 } from './core/project';
+import { editCards, resizeCards, type EditMode } from './core/edit';
 import { exportZip } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -25,11 +26,18 @@ function start(): void {
   const store = new Store();
   const canvas = h('canvas', {});
   const renderer = new HairRenderer(canvas);
-  const preview = new Preview(canvas, renderer, () => store.project, (i) => pick(i));
+  const preview = new Preview(canvas, renderer, () => store.project, (i, toggle) => pick(i, toggle ? 'toggle' : 'one'));
   let tab: 'card' | 'color' | 'atlas' = 'card';
   let busy = false;
+  let editMode: EditMode = 'offset';
 
   const status = h('span', { className: 'status', role: 'status' });
+  const cardCount = h('input', { type: 'number', min: '1', max: String(MAX_CARDS), step: '1', 'aria-label': t('cardCount'), title: t('cardCount') });
+  cardCount.addEventListener('change', () => {
+    if (Number.isFinite(cardCount.valueAsNumber)) store.project.cards = resizeCards(store.project.cards, cardCount.valueAsNumber, randomSeed);
+    changed();
+  });
+  const selectAll = h('button', { title: `${t('selectAll')} (Ctrl+A)`, onclick: () => pickAll() }, t('selectAll'));
   const cardList = h('div', { className: 'cards' });
   const cardTools = h('div', { className: 'tools' });
   const mapBar = h('div', { className: 'maps', role: 'group', 'aria-label': 'Map' });
@@ -47,7 +55,7 @@ function start(): void {
     if (!f) return;
     try {
       store.replace(parseProject(JSON.parse(await f.text())));
-      preview.selected = 0;
+      selectOnly(0);
       status.textContent = f.name;
       changed();
       preview.fit();
@@ -64,30 +72,64 @@ function start(): void {
   };
   /** Full refresh after a structural change. */
   const changed = () => {
-    preview.selected = Math.min(preview.selected, store.project.cards.length - 1);
+    const n = store.project.cards.length;
+    preview.selected = Math.min(preview.selected, n - 1);
+    preview.selection = new Set([...preview.selection].filter((i) => i < n)).add(preview.selected);
     commit();
     drawPanel();
     live();
   };
-  const pick = (i: number) => { preview.selected = i; tab = 'card'; drawChrome(); drawPanel(); preview.refresh(); };
+  const selectOnly = (...ids: number[]) => { preview.selection = new Set(ids); preview.selected = ids[0]; };
+  const showSelection = () => { tab = 'card'; drawChrome(); drawPanel(); preview.refresh(); };
+  const pickAll = () => { preview.selection = new Set(store.project.cards.keys()); showSelection(); };
+  const pick = (i: number, how: 'one' | 'toggle' | 'range') => {
+    const sel = preview.selection;
+    if (how === 'one') selectOnly(i);
+    else if (how === 'range') {
+      const [a, b] = [Math.min(i, preview.selected), Math.max(i, preview.selected)];
+      preview.selection = new Set(Array.from({ length: b - a + 1 }, (_, k) => a + k));
+    } else if (!sel.has(i)) { sel.add(i); preview.selected = i; }
+    else if (sel.size > 1) {
+      sel.delete(i);
+      if (preview.selected === i) preview.selected = Math.min(...sel);
+    }
+    showSelection();
+  };
 
   function drawChrome(): void {
     const { cards } = store.project;
     const sel = preview.selected;
+    const picked = [...preview.selection].sort((a, b) => a - b);
+    cardCount.value = String(cards.length);
     undoBtn.disabled = !store.canUndo;
     redoBtn.disabled = !store.canRedo;
     cardList.replaceChildren(...cards.map((c, i) => h('button', {
-      className: 'card', 'aria-pressed': String(i === sel), onclick: () => pick(i),
+      className: 'card', 'aria-pressed': String(preview.selection.has(i)), title: t('h_select'),
+      onclick: (e: MouseEvent) => pick(i, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one'),
     }, h('b', {}, c.name), h('span', {}, `${c.count} ${t('strands')}`))));
 
-    const insert = (card: typeof cards[number]) => { cards.splice(sel + 1, 0, card); preview.selected = sel + 1; tab = 'card'; changed(); };
-    const move = (d: number) => { cards.splice(sel + d, 0, ...cards.splice(sel, 1)); preview.selected = sel + d; changed(); };
+    /** Inserts after the last selected card and selects the new ones. */
+    const insert = (...added: typeof cards) => {
+      const at = picked[picked.length - 1] + 1;
+      cards.splice(at, 0, ...added);
+      selectOnly(...added.map((_, i) => at + i));
+      tab = 'card';
+      changed();
+    };
+    const move = (d: number) => { cards.splice(sel + d, 0, ...cards.splice(sel, 1)); selectOnly(sel + d); changed(); };
     cardTools.replaceChildren(
       h('button', { disabled: cards.length >= MAX_CARDS, onclick: () => insert(createCard(`Card ${cards.length + 1}`, { seed: randomSeed() })) }, t('add')),
-      h('button', { disabled: cards.length >= MAX_CARDS, onclick: () => insert({ ...cards[sel], name: `${cards[sel].name} copy`.slice(0, 40) }) }, t('duplicate')),
-      h('button', { disabled: cards.length <= 1, onclick: () => { cards.splice(sel, 1); changed(); } }, t('remove')),
-      h('button', { disabled: sel === 0, title: t('moveLeft'), 'aria-label': t('moveLeft'), onclick: () => move(-1) }, '←'),
-      h('button', { disabled: sel === cards.length - 1, title: t('moveRight'), 'aria-label': t('moveRight'), onclick: () => move(1) }, '→'),
+      h('button', { disabled: cards.length + picked.length > MAX_CARDS, onclick: () => insert(...picked.map((i) => ({ ...cards[i], name: `${cards[i].name} copy`.slice(0, 40) }))) }, t('duplicate')),
+      h('button', {
+        disabled: cards.length <= picked.length,
+        onclick: () => {
+          store.project.cards = cards.filter((_, i) => !preview.selection.has(i));
+          selectOnly(Math.min(picked[0], store.project.cards.length - 1));
+          changed();
+        },
+      }, t('remove')),
+      h('button', { disabled: picked.length > 1 || sel === 0, title: t('moveLeft'), 'aria-label': t('moveLeft'), onclick: () => move(-1) }, '←'),
+      h('button', { disabled: picked.length > 1 || sel === cards.length - 1, title: t('moveRight'), 'aria-label': t('moveRight'), onclick: () => move(1) }, '→'),
     );
 
     mapBar.replaceChildren(...MAPS.map((m) => h('button', {
@@ -102,18 +144,27 @@ function start(): void {
     const p = store.project;
     if (tab === 'card') {
       const card = p.cards[preview.selected];
+      const ids = [...preview.selection].sort((a, b) => a - b);
+      const picked = ids.map((i) => p.cards[i]);
+      const lead = ids.indexOf(preview.selected);
+      const many = picked.length > 1;
+      let base: number[] | null = null;
       const param = (k: CardParam) => slider({
         label: t(k), hint: HINTS[k] && t(HINTS[k]), value: card[k], ...CARD_PARAMS[k],
         unit: k === 'thickness' ? 'px' : UNITLESS.has(k) ? '' : '%',
-        onInput: (v) => { card[k] = v; live(); }, onCommit: commit,
+        onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); live(); },
+        onCommit: () => { base = null; commit(); },
       });
       const name = h('input', { type: 'text', value: card.name, maxLength: 40 });
       name.addEventListener('change', () => { card.name = name.value.trim() || card.name; name.value = card.name; commit(); preview.refresh(); });
       panel.replaceChildren(
-        h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
+        many
+          ? h('div', { className: 'multi' }, h('b', {}, `${picked.length} ${t('cardsSelected')}`),
+            select<EditMode>(t('editMode'), editMode, [['offset', t('offset')], ['match', t('match')]], (v) => { editMode = v; }, t('h_editMode')))
+          : h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
         ...GROUPS.map(([title, keys]) => group(t(title), ...keys.map(param))),
         group(t('g_layout'), param('width'), param('seed'),
-          h('button', { className: 'wide', onclick: () => { card.seed = randomSeed(); changed(); } }, `${t('randomSeed')} ${t('seed').toLowerCase()}`)),
+          h('button', { className: 'wide', onclick: () => { for (const c of picked) c.seed = randomSeed(); changed(); } }, `${t('randomSeed')} ${t('seed').toLowerCase()}`)),
       );
     } else if (tab === 'color') {
       const c = p.color;
@@ -174,12 +225,12 @@ function start(): void {
     h('header', {},
       h('h1', {}, 'HairCards'),
       h('div', { className: 'bar' },
-        h('button', { onclick: () => { if (confirm(t('confirmNew'))) { store.replace(defaultProject()); preview.selected = 0; changed(); preview.fit(); } } }, t('newProject')),
+        h('button', { onclick: () => { if (confirm(t('confirmNew'))) { store.replace(defaultProject()); selectOnly(0); changed(); preview.fit(); } } }, t('newProject')),
         h('button', { onclick: () => file.click() }, t('open')),
         h('button', { onclick: () => download(JSON.stringify(store.project, null, 2), `${store.project.prefix}_project.json`, 'application/json') }, t('save')),
         undoBtn, redoBtn),
       status, exportBtn, file),
-    h('aside', { className: 'left' }, h('h2', {}, t('cards')), cardList, cardTools),
+    h('aside', { className: 'left' }, h('div', { className: 'cardhead' }, h('h2', {}, t('cards')), cardCount, selectAll), cardList, cardTools),
     h('main', {}, mapBar, preview.el,
       h('footer', {},
         h('button', { onclick: () => preview.fit() }, t('fit')),
@@ -194,6 +245,7 @@ function start(): void {
   window.addEventListener('keydown', (e) => {
     if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).matches('input[type=text], input[type=number]')) return;
     const k = e.key.toLowerCase();
+    if (k === 'a') { e.preventDefault(); pickAll(); return; }
     if (k === 'z' && !e.shiftKey) store.undo();
     else if (k === 'y' || (k === 'z' && e.shiftKey)) store.redo();
     else return;

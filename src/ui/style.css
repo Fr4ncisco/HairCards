@@ -77,3 +77,10 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; }
 .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 6px; }
 .wide { width: 100%; margin-top: 6px; }
 .fatal { padding: 40px; font-size: 15px; }
+
+.cardhead { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.cardhead h2 { margin: 0; }
+.cardhead input { width: 44px; padding: 3px 2px 3px 6px; }
+.cardhead button { margin-left: auto; padding: 3px 6px; font-size: 12px; }
+.multi { padding-bottom: 8px; }
+.multi + details { margin-top: 0; }
