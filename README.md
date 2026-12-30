@@ -1,0 +1,37 @@
+# HairCards
+
+Browser tool that generates hair card texture atlases. Everything runs locally on the GPU (WebGL2); there is no server.
+
+Strands are simulated as curves, and every map is drawn from those same curves, so all maps line up exactly. The same seed and settings always give the same design at any resolution.
+
+## Run
+
+```
+npm install
+npm run dev
+```
+
+`npm test` runs the tests and `npm run build` writes the static site to `dist/`.
+
+## Maps
+
+| File | Content | Import as |
+|---|---|---|
+| `BaseColor` | Color, coverage in alpha | sRGB |
+| `Alpha` | Coverage | Linear |
+| `Normal` | Strands as cylinders, DirectX or OpenGL | Linear |
+| `Depth` | White is closer | Linear |
+| `AO` | Approximate occlusion from depth | Linear |
+| `Root` | 0 at the root, 1 at the tip | Linear |
+| `ID` | Random grey per strand | Linear |
+| `Flow` | Root to tip direction (XYZ), same Y convention as the normal | Linear |
+| `Packed` | A source of your choice per channel | Linear |
+
+Values extend past the strand edges (except in `Alpha` and `Depth`) to avoid dark halos in mipmaps. The ZIP also holds a JSON file that reopens the design.
+
+## Code
+
+- `src/core`: strands, atlas layout and project format. No DOM.
+- `src/render`: WebGL2 renderer and shaders.
+- `src/export`: PNG encoder and ZIP.
+- `src/ui`: interface. All text is in `src/ui/i18n.ts`.

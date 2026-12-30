@@ -1,0 +1,144 @@
+export const PROJECT_VERSION = 1;
+/** Pixel based settings (thickness, padding) are expressed at this atlas width. */
+export const REFERENCE_WIDTH = 2048;
+export const SIZES = [512, 1024, 2048, 4096] as const;
+export const MAX_CARDS = 24;
+
+export const MAPS = ['BaseColor', 'Alpha', 'Normal', 'Depth', 'AO', 'Root', 'ID', 'Flow', 'Packed'] as const;
+export type MapName = (typeof MAPS)[number];
+
+export const PACK_SOURCES = ['Black', 'White', 'Alpha', 'Depth', 'AO', 'Root', 'ID', 'FlowX', 'FlowY', 'NormalX', 'NormalY'] as const;
+export type PackSource = (typeof PACK_SOURCES)[number];
+
+export interface Range { min: number; max: number; step: number; def: number }
+
+/** Percent values are stored as 0..100, exactly as shown in the UI. */
+export const CARD_PARAMS = {
+  width: { min: 2, max: 60, step: 0.5, def: 12.5 },
+  count: { min: 5, max: 400, step: 1, def: 160 },
+  thickness: { min: 0.5, max: 8, step: 0.1, def: 2.2 },
+  thicknessVar: { min: 0, max: 100, step: 1, def: 40 },
+  length: { min: 20, max: 100, step: 1, def: 97 },
+  lengthVar: { min: 0, max: 100, step: 1, def: 25 },
+  taper: { min: 0, max: 100, step: 1, def: 45 },
+  clumps: { min: 1, max: 12, step: 1, def: 4 },
+  clumpRoot: { min: 0, max: 100, step: 1, def: 10 },
+  clumpTip: { min: 0, max: 100, step: 1, def: 65 },
+  waveAmp: { min: 0, max: 100, step: 1, def: 10 },
+  waveFreq: { min: 0, max: 12, step: 0.1, def: 1.2 },
+  curl: { min: 0, max: 100, step: 1, def: 0 },
+  frizz: { min: 0, max: 100, step: 1, def: 12 },
+  flyaways: { min: 0, max: 100, step: 1, def: 5 },
+  seed: { min: 0, max: 999999, step: 1, def: 1 },
+} as const satisfies Record<string, Range>;
+export type CardParam = keyof typeof CARD_PARAMS;
+export type Card = { name: string } & Record<CardParam, number>;
+
+export const COLOR_PARAMS = {
+  gradientPos: { min: 0, max: 100, step: 1, def: 45 },
+  gradientSoft: { min: 1, max: 100, step: 1, def: 70 },
+  hueVar: { min: 0, max: 100, step: 1, def: 12 },
+  valueVar: { min: 0, max: 100, step: 1, def: 35 },
+  accentAmount: { min: 0, max: 100, step: 1, def: 0 },
+  depthShade: { min: 0, max: 100, step: 1, def: 45 },
+} as const satisfies Record<string, Range>;
+export type ColorParam = keyof typeof COLOR_PARAMS;
+export type ColorSettings = { root: string; tip: string; accent: string } & Record<ColorParam, number>;
+
+export const PADDING: Range = { min: 0, max: 64, step: 1, def: 16 };
+
+export interface Project {
+  version: number;
+  prefix: string;
+  size: number;
+  aspect: 1 | 2;
+  padding: number;
+  normalFormat: 'directx' | 'opengl';
+  color: ColorSettings;
+  cards: Card[];
+  packed: [PackSource, PackSource, PackSource, PackSource];
+  exportMaps: MapName[];
+}
+
+export function createCard(name: string, overrides: Partial<Card> = {}): Card {
+  const card = { name } as Card;
+  for (const k of Object.keys(CARD_PARAMS) as CardParam[]) card[k] = CARD_PARAMS[k].def;
+  return { ...card, ...overrides, name };
+}
+
+export function defaultProject(): Project {
+  const color = { root: '#2a1a12', tip: '#8a5a36', accent: '#c9c4bd' } as ColorSettings;
+  for (const k of Object.keys(COLOR_PARAMS) as ColorParam[]) color[k] = COLOR_PARAMS[k].def;
+  return {
+    version: PROJECT_VERSION,
+    prefix: 'T_Hair',
+    size: 2048,
+    aspect: 1,
+    padding: PADDING.def,
+    normalFormat: 'directx',
+    color,
+    cards: [
+      createCard('Dense A', { width: 16, count: 360, thickness: 3.4, clumps: 5, clumpTip: 45, seed: 11 }),
+      createCard('Dense B', { width: 16, count: 340, thickness: 3.2, clumps: 6, clumpTip: 55, waveAmp: 14, seed: 22 }),
+      createCard('Dense C', { width: 14, count: 300, thickness: 3, clumps: 4, clumpTip: 70, lengthVar: 35, seed: 33 }),
+      createCard('Medium A', { width: 13, count: 150, thickness: 2.6, clumps: 4, clumpTip: 75, lengthVar: 35, seed: 44 }),
+      createCard('Medium B', { width: 13, count: 130, thickness: 2.6, clumps: 5, clumpTip: 80, waveAmp: 18, seed: 55 }),
+      createCard('Sparse A', { width: 10, count: 45, clumps: 3, clumpTip: 70, lengthVar: 45, seed: 66 }),
+      createCard('Sparse B', { width: 10, count: 32, clumps: 2, clumpTip: 60, waveAmp: 22, lengthVar: 50, seed: 77 }),
+      createCard('Flyaways', { width: 8, count: 12, thickness: 1.8, clumps: 3, clumpTip: 15, frizz: 40, flyaways: 60, lengthVar: 60, seed: 88 }),
+    ],
+    packed: ['AO', 'Root', 'ID', 'Alpha'],
+    exportMaps: [...MAPS],
+  };
+}
+
+const clamp = (v: unknown, r: Range): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return r.def;
+  return Math.min(r.max, Math.max(r.min, v));
+};
+const hex = (v: unknown, def: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : def);
+const oneOf = <T>(v: unknown, list: readonly T[], def: T): T => (list.includes(v as T) ? (v as T) : def);
+
+export function sanitizePrefix(v: unknown): string {
+  const s = typeof v === 'string' ? v.trim().replace(/[^\w-]+/g, '_').slice(0, 60) : '';
+  return s || 'T_Hair';
+}
+
+/** Turns untrusted JSON into a valid project. Throws when it is not a project at all. */
+export function parseProject(input: unknown): Project {
+  const raw = input as Partial<Project> | null;
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.cards) || raw.cards.length === 0) {
+    throw new Error('Not a HairCards project');
+  }
+  if (typeof raw.version === 'number' && raw.version > PROJECT_VERSION) {
+    throw new Error('Project was made with a newer version');
+  }
+  const def = defaultProject();
+  const rawColor = (raw.color ?? {}) as Partial<ColorSettings>;
+  const color = {
+    root: hex(rawColor.root, def.color.root),
+    tip: hex(rawColor.tip, def.color.tip),
+    accent: hex(rawColor.accent, def.color.accent),
+  } as ColorSettings;
+  for (const k of Object.keys(COLOR_PARAMS) as ColorParam[]) color[k] = clamp(rawColor[k], COLOR_PARAMS[k]);
+  const cards = raw.cards.slice(0, MAX_CARDS).map((c, i) => {
+    const src = (c ?? {}) as Partial<Card>;
+    const card = createCard(typeof src.name === 'string' && src.name.trim() ? src.name.slice(0, 40) : `Card ${i + 1}`);
+    for (const k of Object.keys(CARD_PARAMS) as CardParam[]) card[k] = clamp(src[k], CARD_PARAMS[k]);
+    for (const k of ['count', 'clumps', 'seed'] as const) card[k] = Math.round(card[k]);
+    return card;
+  });
+  const rawPacked: unknown[] = Array.isArray(raw.packed) ? raw.packed : [];
+  return {
+    version: PROJECT_VERSION,
+    prefix: sanitizePrefix(raw.prefix),
+    size: oneOf<number>(raw.size, SIZES, def.size),
+    aspect: oneOf<1 | 2>(raw.aspect, [1, 2], 1),
+    padding: clamp(raw.padding, PADDING),
+    normalFormat: oneOf(raw.normalFormat, ['directx', 'opengl'] as const, 'directx'),
+    color,
+    cards,
+    packed: def.packed.map((d, i) => oneOf(rawPacked[i], PACK_SOURCES, d)) as Project['packed'],
+    exportMaps: Array.isArray(raw.exportMaps) ? MAPS.filter((m) => raw.exportMaps!.includes(m)) : def.exportMaps,
+  };
+}
