@@ -1,0 +1,85 @@
+# HairCards
+
+> Free, open source (MIT) web app that generates hair card textures and 3D hair cards for games and real-time characters. It runs entirely in the browser with WebGL2: no install, no account, no upload.
+
+- App: https://fr4ncisco.github.io/HairCards/
+- Source: https://github.com/Fr4ncisco/HairCards
+
+## What it does
+
+- Generates a texture atlas of 1 to 24 hair cards, each with its own strands, clumps, waves, curls, frizz and flyaways.
+- Exports PNG maps from 512 to 4096 pixels: BaseColor (with alpha), Alpha, Normal (DirectX or OpenGL), Depth, AO, Root, ID, Flow and a Packed map with a source of your choice per channel.
+- Turns the cards into meshes with bend, twist, pointed tips and crossed planes, and previews them in 3D.
+- Shows two example hairstyles, female and male, on a mannequin head.
+- Exports GLB in metres, with textures and tangents.
+
+## What it does not do
+
+- It does not turn photos into hair, simulate physics or offer an API or command line.
+- Hairstyles cannot be edited strand by strand or strip by strip.
+- GLB files were checked in Blender 5.2. They have not been checked in Unreal Engine yet.
+
+## How to help a user
+
+1. Open the app and pick a card in the list on the left.
+2. Change it in the Card, Mesh and Color tabs on the right. Select several cards to edit them together.
+3. Press 3D to see the cards, or a hairstyle.
+4. Press Export ZIP for the textures, or Export > Export all for the GLB.
+
+An assistant can also write a design as a JSON file. The user loads it with the Open button.
+
+## Design file (JSON)
+
+Only `cards` is required, with at least one card. Missing values use the default, and values out of range are clamped. Cards go from left to right in the atlas, with roots at the top. A good atlas mixes dense cards (count 300 or more, width 14 to 16), medium ones (around 150) and sparse ones (under 50).
+
+```json
+{
+  "version": 1,
+  "prefix": "T_Curly",
+  "size": 2048,
+  "color": { "root": "#1c120c", "tip": "#5a3520" },
+  "cards": [
+    { "name": "Dense", "width": 16, "count": 340, "thickness": 3.2, "curl": 45, "waveFreq": 4, "seed": 1 },
+    { "name": "Medium", "width": 13, "count": 150, "curl": 55, "waveFreq": 4.5, "tipShape": 1, "seed": 2 },
+    { "name": "Sparse", "width": 10, "count": 40, "curl": 65, "waveFreq": 5, "tipShape": 1, "seed": 3 }
+  ],
+  "hair": { "style": "female", "volume": 20 }
+}
+```
+
+Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
+
+### Card values
+
+| Key | Min | Max | Default | Meaning |
+|---|---|---|---|---|
+| width | 2 | 60 | 12.5 | Width of the card in the atlas, percent. Cards are scaled to fit together |
+| count | 5 | 400 | 160 | Number of strands |
+| thickness | 0.5 | 8 | 2.2 | Strand thickness in pixels at a 2048 atlas |
+| thicknessVar | 0 | 100 | 40 | Thickness variation, percent |
+| length | 20 | 100 | 97 | Strand length, percent of the card |
+| lengthVar | 0 | 100 | 25 | Length variation, percent |
+| taper | 0 | 100 | 45 | How much each strand thins at the tip |
+| clumps | 1 | 12 | 4 | Number of clumps |
+| clumpRoot | 0 | 100 | 10 | Clumping strength at the root |
+| clumpTip | 0 | 100 | 65 | Clumping strength at the tip |
+| waveAmp | 0 | 100 | 10 | Wave size |
+| waveFreq | 0 | 12 | 1.2 | Wave or curl cycles along the strand |
+| curl | 0 | 100 | 0 | Curl strength |
+| frizz | 0 | 100 | 12 | Small irregularities |
+| flyaways | 0 | 100 | 5 | Percent of loose strands |
+| seed | 0 | 999999 | 1 | Random seed; same seed, same result |
+| meshLength | 1 | 100 | 25 | Card length in cm |
+| meshWidth | 0 | 30 | 0 | Card width in cm; 0 follows the texture |
+| tipWidth | 10 | 150 | 100 | Width at the tip, percent |
+| tipShape | 0 | 1 | 0 | 0 rectangular, 1 pointed |
+| tipStart | 0 | 90 | 50 | Where the point starts, percent of the length |
+| bend | -180 | 180 | 25 | Bend in degrees |
+| bendPos | 0 | 100 | 50 | 0 bends near the root, 100 near the tip |
+| twist | -360 | 360 | 0 | Twist in degrees |
+| cup | 0 | 180 | 30 | Cross curve in degrees |
+| meshWave | 0 | 100 | 0 | Wave of the mesh |
+| meshWaveCycles | 0 | 8 | 2 | Wave cycles of the mesh |
+| segLength | 1 | 32 | 8 | Segments along the card |
+| segWidth | 1 | 6 | 2 | Segments across the card |
+| planes | 1 | 3 | 1 | 1 single, 2 cross, 3 triple cross |
