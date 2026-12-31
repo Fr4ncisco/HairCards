@@ -1,11 +1,12 @@
 import './ui/style.css';
 import {
-  CARD_CHOICE, CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
-  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource,
+  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
+  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
-import { assemble, cardsByLayer, zoneOf } from './core/hair';
-import { triangleCount } from './core/mesh';
+import { assemble, cardsByLayer, stripPath, zoneOf, type Piece } from './core/hair';
+import { add, cross, triangleCount, widthFactor, type V3 } from './core/mesh';
+import { FIRST_ADDED, copyStrip, deleteStrip, findStrip, movePoint, pointRoll, pointWidth, saveStrip, shapePoint, toSkin } from './core/strips';
 import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -13,14 +14,15 @@ import { t, type TextKey } from './ui/i18n';
 import { Preview } from './ui/preview';
 import { loadHairAssets, type HairAssets } from './ui/assets';
 import { Store } from './ui/store';
-import type { Shading, View3D } from './ui/view3d';
+import type { PointChange, Shading, StripView, View3D } from './ui/view3d';
+import type { GizmoMode } from './ui/gizmo';
 import { SUPPORT_URL } from './ui/links';
 
 const app = document.getElementById('app')!;
 
 const GROUPS: [TextKey, CardParam[]][] = [
   ['g_strands', ['count', 'thickness', 'thicknessVar']],
-  ['g_length', ['length', 'lengthVar', 'taper']],
+  ['g_length', ['length', 'lengthVar', 'taper', 'rootVar']],
   ['g_clumping', ['clumps', 'clumpRoot', 'clumpTip']],
   ['g_shape', ['waveAmp', 'waveFreq', 'curl', 'frizz', 'flyaways']],
 ];
@@ -29,14 +31,19 @@ const MESH_GROUPS: [TextKey, CardParam[]][] = [
   ['tip', ['tipShape', 'tipStart', 'tipWidth']],
   ['g_bend', ['bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles']],
   ['g_topology', ['segLength', 'segWidth', 'planes']],
+  ['g_use', ['auto']],
 ];
+/** Settings with two named values instead of a slider. */
+const CHOICES: Partial<Record<CardParam, [TextKey, TextKey]>> = { tipShape: ['rectangular', 'pointed'], auto: ['autoOff', 'autoOn'] };
+/** Buttons and keys that choose what the gizmo of a point shows. */
+const GIZMO_BUTTONS: [GizmoMode, TextKey, string][] = [['all', 'gizmoAll', ''], ['move', 'gizmoMove', 'G'], ['roll', 'gizmoRoll', 'R'], ['width', 'gizmoWidth', 'S']];
 /** Card settings a hairstyle takes from its own curves instead. */
 const CURVE_KEYS: CardParam[] = ['meshLength', 'meshWidth', 'bend', 'bendPos'];
 const UNITS: Partial<Record<CardParam, string>> = {
   thickness: 'px', meshLength: 'cm', meshWidth: 'cm', bend: '°', twist: '°', cup: '°',
 };
 const UNITLESS = new Set<string>(['count', 'clumps', 'waveFreq', 'seed', 'width', 'meshWaveCycles', 'segLength', 'segWidth', 'planes']);
-const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl', meshWidth: 'h_meshWidth', bendPos: 'h_bendPos', planes: 'h_planes' };
+const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl', meshWidth: 'h_meshWidth', bendPos: 'h_bendPos', planes: 'h_planes', rootVar: 'h_rootVar', auto: 'h_auto' };
 const isMeshKey = (k: CardParam) => (MESH_KEYS as readonly CardParam[]).includes(k);
 
 function start(): void {
@@ -52,6 +59,12 @@ function start(): void {
   let assets: HairAssets | null = null;
   let shading: Shading = 'material';
   let onlySelected = false;
+  let editing = false;
+  let strip: number | null = null;
+  let point: number | null = null;
+  let gizmo: GizmoMode = 'all';
+  let influence = 50;
+  let dragged: StripEdit | null = null;
 
   const status = h('span', { className: 'status', role: 'status' });
   const cardCount = h('input', { type: 'number', min: '1', max: String(MAX_CARDS), step: '1', 'aria-label': t('cardCount'), title: t('cardCount') });
@@ -91,7 +104,9 @@ function start(): void {
 
   /** Reset buttons of the current panel. They only show when there is something to reset. */
   let resets: { el: HTMLElement; same: () => boolean }[] = [];
-  const syncResets = () => { for (const r of resets) r.el.classList.toggle('off', r.same()); };
+  /** Refreshes other text of the panel that follows the edits. */
+  let syncPanel = () => {};
+  const syncResets = () => { syncPanel(); for (const r of resets) r.el.classList.toggle('off', r.same()); };
   const resetButton = (label: string, same: () => boolean, reset: () => void) => {
     const text = `${t('reset')} ${label}`;
     const el = h('button', {
@@ -105,6 +120,62 @@ function start(): void {
   const resetKeys = <K extends string>(label: string, target: Record<K, unknown>, def: Record<K, unknown>, ...keys: K[]) =>
     resetButton(label, () => keys.every((k) => target[k] === def[k]), () => { for (const k of keys) target[k] = def[k]; });
 
+  /** Selected strip while editing. */
+  const currentStrip = () => {
+    const { style } = store.project.hair;
+    return editing && strip !== null && assets && style !== 'cards' ? findStrip(store.project, assets.styles, style, strip) : null;
+  };
+  const pickStrip = (id: number | null) => { strip = id; point = null; drawPanel(); meshLive(); };
+  const pickPoint = (i: number | null) => { point = i; drawPanel(); meshLive(); };
+  const setGizmo = (mode: GizmoMode) => { gizmo = mode; drawPanel(); meshLive(); };
+  const setEditing = (on: boolean) => {
+    editing = on;
+    strip = point = null;
+    if (on) { onlySelected = false; tab = 'mesh'; }
+    drawChrome();
+    drawPanel();
+    meshLive();
+  };
+  const dragPoint = (i: number, change: PointChange, done: boolean) => {
+    const { style } = store.project.hair;
+    dragged ??= currentStrip();
+    if (!dragged || !assets || style === 'cards') return;
+    point = i;
+    saveStrip(store.project, style,
+      change.kind === 'move' ? movePoint(dragged, i, toSkin(add(dragged.points[i] as V3, change.move, 1), change.eye, assets.skull), influence, assets.skull)
+      : change.kind === 'roll' ? shapePoint(dragged, i, { roll: pointRoll(dragged, i) + change.degrees }, influence)
+      : shapePoint(dragged, i, { width: pointWidth(dragged, i) * change.factor }, influence));
+    meshLive();
+    if (!done) return;
+    dragged = null;
+    commit();
+    drawPanel();
+  };
+  const removeStrip = () => {
+    const { style } = store.project.hair;
+    if (!currentStrip() || !assets || style === 'cards') return;
+    deleteStrip(store.project, assets.styles, style, strip!);
+    strip = point = null;
+    changed();
+  };
+  /** Points and line of the selected strip, where the hair is drawn. */
+  const stripView = (pieces: Piece[]): StripView | null => {
+    if (!editing) return null;
+    const s = currentStrip();
+    const card = store.project.cards[pieces.find((x) => x.strip === strip)?.index ?? -1];
+    if (!s || !card) return { strip: null, handles: [], curve: [], gizmo: null };
+    const last = s.points.length - 1;
+    const path = stripPath(s, card, store.project, assets!.skull);
+    const at = (u: number) => path.frameAt(path.timeOf(u)).centre.map((v) => v * 100) as V3;
+    let g: StripView['gizmo'] = null;
+    if (point !== null) {
+      const { side, face, scale = 1 } = path.frameAt(path.timeOf(point));
+      const half = path.width * 50 * widthFactor(card, Math.min(1, path.timeOf(point))) * scale;
+      g = { point, centre: at(point), axis: cross(side, face), side, half, mode: gizmo };
+    }
+    return { strip, handles: s.points.map((_, i) => at(i)), curve: Array.from({ length: last * 8 + 1 }, (_, k) => at(k / 8)), gizmo: g };
+  };
+
   const live = () => { syncResets(); preview.invalidate(); };
   /** Rebuilds the 3D cards. Cheap: the textures are not touched. */
   const meshLive = () => {
@@ -112,11 +183,11 @@ function start(): void {
     if (!in3d || !view3d) return;
     renderer.setProject(store.project);
     view3d.setShading(shading);
-    const pieces = assemble(store.project, renderer.meshRects(), assets?.styles ?? null);
+    const pieces = assemble(store.project, renderer.meshRects(), assets?.styles ?? null, undefined, assets?.skull);
     const count = (list: typeof pieces) => list.reduce((s, x) => s + x.mesh.indices.length / 3, 0);
     const picked = pieces.filter((x) => preview.selection.has(x.index));
     trisLabel.textContent = `${count(pieces)} ${t('triangles')} (${count(picked)} ${t('selectedTris')})`;
-    view3d.setPieces(store.project, onlySelected ? picked : pieces, preview.selection, assets?.head ?? null);
+    view3d.setPieces(store.project, onlySelected ? picked : pieces, preview.selection, assets?.head ?? null, stripView(pieces));
   };
   /** Downloads the head when the project needs it. False when it failed. */
   async function needAssets(): Promise<boolean> {
@@ -132,6 +203,8 @@ function start(): void {
   async function setStyle(style: typeof STYLES[number]): Promise<void> {
     store.project.hair.style = style;
     if (!await needAssets()) store.project.hair.style = 'cards';
+    strip = point = null;
+    if (store.project.hair.style === 'cards') editing = false;
     tab = 'mesh';
     commit();
     drawPanel();
@@ -144,7 +217,7 @@ function start(): void {
       status.textContent = `${t('loading3d')}…`;
       try {
         const { View3D } = await import('./ui/view3d');
-        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'));
+        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'), { onStrip: pickStrip, onPoint: pickPoint, onDrag: dragPoint });
         view3d.setBackground(preview.back);
         stage.append(view3d.el);
         status.textContent = '';
@@ -155,6 +228,7 @@ function start(): void {
     }
     if (to3d && !await needAssets()) store.project.hair.style = 'cards';
     in3d = to3d;
+    editing = false;
     preview.el.hidden = to3d;
     view3d!.el.hidden = !to3d;
     preview.onAtlas = to3d ? (a) => {
@@ -178,6 +252,7 @@ function start(): void {
     const n = store.project.cards.length;
     preview.selected = Math.min(preview.selected, n - 1);
     preview.selection = new Set([...preview.selection].filter((i) => i < n)).add(preview.selected);
+    if (store.project.hair.style === 'cards') editing = false;
     commit();
     drawPanel();
     live();
@@ -209,7 +284,7 @@ function start(): void {
     redoBtn.disabled = !store.canRedo;
     cardList.replaceChildren(...cards.map((c, i) => h('button', {
       className: 'card', 'aria-pressed': String(preview.selection.has(i)), title: t('h_select'),
-      onclick: (e: MouseEvent) => pick(i, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one'),
+      onclick: (e: MouseEvent) => { editing = false; pick(i, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one'); },
     }, h('b', {}, c.name), h('span', {}, in3d ? `${triangleCount(c)} tris` : `${c.count} ${t('strands')}`))));
 
     /** Inserts after the last selected card and selects the new ones. */
@@ -221,6 +296,15 @@ function start(): void {
       changed();
     };
     const move = (d: number) => { cards.splice(sel + d, 0, ...cards.splice(sel, 1)); selectOnly(sel + d); changed(); };
+    const types = h('select', { disabled: cards.length >= MAX_CARDS, title: t('h_addType'), 'aria-label': t('addType') },
+      h('option', { value: '' }, `${t('addType')}…`), ...CARD_TYPES.map((c, i) => h('option', { value: String(i) }, c.name)));
+    types.addEventListener('change', () => {
+      // zones and strips find cards by name, so every one needs its own
+      const type = CARD_TYPES[Number(types.value)];
+      let name = type.name;
+      while (cards.some((c) => c.name === name)) name += ' copy';
+      insert({ ...type, name: name.slice(0, 40), seed: name === type.name ? type.seed : randomSeed() });
+    });
     cardTools.replaceChildren(
       h('button', { disabled: cards.length >= MAX_CARDS, onclick: () => insert(createCard(`Card ${cards.length + 1}`, { seed: randomSeed() })) }, t('add')),
       h('button', { disabled: cards.length + picked.length > MAX_CARDS, onclick: () => insert(...picked.map((i) => ({ ...cards[i], name: `${cards[i].name} copy`.slice(0, 40) }))) }, t('duplicate')),
@@ -234,6 +318,7 @@ function start(): void {
       }, t('remove')),
       h('button', { disabled: picked.length > 1 || sel === 0, title: t('moveLeft'), 'aria-label': t('moveLeft'), onclick: () => move(-1) }, '←'),
       h('button', { disabled: picked.length > 1 || sel === cards.length - 1, title: t('moveRight'), 'aria-label': t('moveRight'), onclick: () => move(1) }, '→'),
+      types,
     );
 
     trisLabel.hidden = lightBox.hidden = !in3d;
@@ -246,9 +331,11 @@ function start(): void {
       }, t(`s_${s}`))));
       mapBar.replaceChildren(modes, styles, ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
         'aria-pressed': String(shading === s), onclick: () => { shading = s; drawChrome(); meshLive(); },
-      }, t(s))), h('button', {
+      }, t(s))), ...(store.project.hair.style === 'cards' ? [] : [h('button', {
+        className: 'edit', title: t('h_editStrips'), 'aria-pressed': String(editing), onclick: () => setEditing(!editing),
+      }, t('editStrips'))]), h('button', {
         className: 'end', 'aria-pressed': String(onlySelected),
-        onclick: () => { onlySelected = !onlySelected; drawChrome(); meshLive(); view3d?.fit(); },
+        onclick: () => { onlySelected = !onlySelected; if (onlySelected) editing = false; drawChrome(); drawPanel(); meshLive(); view3d?.fit(); },
       }, t('onlySelected')));
     } else mapBar.replaceChildren(modes, ...MAPS.map((m) => h('button', {
       'aria-pressed': String(preview.map === m), onclick: () => { preview.map = m; drawChrome(); preview.refresh(true); },
@@ -258,16 +345,67 @@ function start(): void {
     }, k === 'atlas' ? t('output') : t(k))));
   }
 
+  /** Mesh tab while editing the strips of a hairstyle. */
+  function drawStripPanel(style: 'female' | 'male'): void {
+    const p = store.project;
+    const s = currentStrip();
+    const update = (part: Partial<StripEdit>) => { const now = currentStrip(); if (now) saveStrip(p, style, { ...now, ...part }); };
+    const copy = (mirror: boolean) => { strip = copyStrip(p, style, s!, mirror, assets!.skull); changed(); };
+    const names = [...new Set(p.cards.map((c) => c.name))].map((n) => [CARD_CHOICE + n, n] as const);
+    const full = p.edits[style].length >= 1000;
+    const rows = s ? [
+      select<string>(t('stripCard'), names.some(([v]) => v === s.card) ? s.card : 'zone', [['zone', t('stripZone')], ...names], (card) => { update({ card }); changed(); }, t('h_stripCard')),
+      slider({ label: t('stripWidth'), value: s.width, ...STRIP_WIDTH, unit: 'cm', onInput: (width) => { update({ width }); meshLive(); }, onCommit: commit }),
+      slider({ label: t('influence'), hint: t('h_influence'), value: influence, min: 0, max: 100, step: 1, unit: '%', onInput: (v) => { influence = v; }, onCommit: () => {} }),
+      h('div', { className: 'strip' },
+        h('button', { disabled: full, onclick: () => copy(false) }, t('duplicate')),
+        h('button', { disabled: full, title: t('h_mirror'), onclick: () => copy(true) }, t('mirror')),
+        h('button', { onclick: removeStrip }, t('remove'))),
+      h('p', { className: 'note' }, t('stripNote')),
+    ] : [h('p', { className: 'note' }, t('stripHint'))];
+    const shape = (i: number, change: Parameters<typeof shapePoint>[2]) => {
+      dragged ??= currentStrip();
+      if (dragged) saveStrip(p, style, shapePoint(dragged, i, change, influence));
+      meshLive();
+    };
+    const pointRow = (i: number, key: 'width' | 'roll', label: TextKey, range: typeof POINT_WIDTH, unit: string) => {
+      const value = () => { const now = currentStrip(); return now ? (key === 'width' ? pointWidth : pointRoll)(now, i) : range.def; };
+      const done = () => { dragged = null; };
+      return slider({
+        label: t(label), value: value(), ...range, unit, hint: t('h_pointShape'),
+        onInput: (v) => shape(i, { [key]: v }), onCommit: () => { done(); commit(); },
+        reset: resetButton(t(label), () => Math.abs(value() - range.def) < 0.05, () => { shape(i, { [key]: range.def }); done(); }),
+      });
+    };
+    const pointGroup = s && point !== null ? [group(`${t('g_point')} ${point + 1}`,
+      h('div', { className: 'strip' }, ...GIZMO_BUTTONS.map(([mode, label, key]) => h('button', {
+        'aria-pressed': String(gizmo === mode), title: key ? `${t(label)} (${key})` : t(label), onclick: () => setGizmo(mode),
+      }, t(label)))),
+      pointRow(point, 'width', 'pointWidth', POINT_WIDTH, '%'),
+      pointRow(point, 'roll', 'pointRoll', POINT_ROLL, '°'),
+      h('p', { className: 'note' }, t('pointNote')))] : [];
+    const count = h('p', { className: 'note' });
+    const resetAll = h('button', { className: 'wide', title: t('h_resetStyle'), onclick: () => { p.edits[style] = []; strip = point = null; changed(); } }, t('resetStyle'));
+    syncPanel = () => { count.textContent = `${t('stripsEdited')}: ${p.edits[style].length}`; resetAll.disabled = !p.edits[style].length; };
+    const original = s && strip! < FIRST_ADDED;
+    panel.replaceChildren(
+      group(original ? [t('g_strip'), resetButton(t('g_strip'), () => !p.edits[style].some((e) => e.id === strip), () => { p.edits[style] = p.edits[style].filter((e) => e.id !== strip); })] : t('g_strip'), ...rows),
+      ...pointGroup,
+      group(t(`s_${style}`), count, resetAll));
+  }
+
   function drawPanel(): void {
     const p = store.project;
     const def = defaultProject();
     resets = [];
+    syncPanel = () => {};
     const check = (k: keyof MeshSettings & ('trimUv' | 'roundNormals' | 'vertexColors' | 'inZip'), hint = '') => {
       const box = h('input', { type: 'checkbox', checked: p.mesh[k] });
       box.addEventListener('change', () => { p.mesh[k] = box.checked; commit(); meshLive(); });
       return h('label', { className: 'check', title: hint }, box, t(k));
     };
-    if (tab === 'card' || tab === 'mesh') {
+    if (tab === 'mesh' && editing && p.hair.style !== 'cards') drawStripPanel(p.hair.style);
+    else if (tab === 'card' || tab === 'mesh') {
       const card = p.cards[preview.selected];
       const ids = [...preview.selection].sort((a, b) => a - b);
       const picked = ids.map((i) => p.cards[i]);
@@ -285,11 +423,10 @@ function start(): void {
       });
       const headBox = h('input', { type: 'checkbox', checked: hair.showHead });
       headBox.addEventListener('change', () => { hair.showHead = headBox.checked; commit(); meshLive(); });
-      const param = (k: CardParam) => k === 'tipShape' ? select(t(k), String(card[k]), [['0', t('rectangular')], ['1', t('pointed')]], (v) => {
-        for (const c of picked) c.tipShape = Number(v);
-        commit();
-        meshLive();
-      }) : slider({
+      const param = (k: CardParam) => CHOICES[k] ? select(t(k), String(card[k]), CHOICES[k].map((text, i) => [String(i), t(text)] as const), (v) => {
+        for (const c of picked) c[k] = Number(v);
+        changed();
+      }, HINTS[k] && t(HINTS[k])) : slider({
         label: t(k), hint: HINTS[k] && t(HINTS[k]), value: card[k], ...CARD_PARAMS[k],
         unit: UNITS[k] ?? (UNITLESS.has(k) ? '' : '%'),
         onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); if (isMeshKey(k)) meshLive(); else live(); },
@@ -301,8 +438,9 @@ function start(): void {
         const old = card.name;
         card.name = name.value.trim() || old;
         name.value = card.name;
-        // zones point to cards by name
+        // zones and strips point to cards by name
         if (!p.cards.some((c) => c.name === old)) for (const z of ZONES) if (hair[z] === CARD_CHOICE + old) hair[z] = CARD_CHOICE + card.name;
+        if (!p.cards.some((c) => c.name === old)) for (const e of [...p.edits.female, ...p.edits.male]) if (e.card === CARD_CHOICE + old) e.card = CARD_CHOICE + card.name;
         commit();
         preview.refresh();
       });
@@ -431,6 +569,12 @@ function start(): void {
   );
 
   window.addEventListener('keydown', (e) => {
+    if (editing && !(e.target as HTMLElement).matches('input, select')) {
+      if (e.key === 'Escape') { if (strip === null) setEditing(false); else if (point !== null) pickPoint(null); else pickStrip(null); return; }
+      const mode = !e.ctrlKey && !e.metaKey && !e.altKey && point !== null && GIZMO_BUTTONS.find(([, , key]) => key === e.key.toUpperCase());
+      if (mode) { setGizmo(gizmo === mode[0] ? 'all' : mode[0]); return; }
+      if (e.key === 'Delete') { removeStrip(); return; }
+    }
     if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).matches('input[type=text], input[type=number]')) return;
     const k = e.key.toLowerCase();
     if (k === 'a') { e.preventDefault(); pickAll(); return; }

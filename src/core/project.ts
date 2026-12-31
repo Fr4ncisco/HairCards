@@ -21,6 +21,8 @@ export const CARD_PARAMS = {
   length: { min: 20, max: 100, step: 1, def: 97 },
   lengthVar: { min: 0, max: 100, step: 1, def: 25 },
   taper: { min: 0, max: 100, step: 1, def: 45 },
+  /** How far down strands may start, so the root is not a straight line. */
+  rootVar: { min: 0, max: 100, step: 1, def: 0 },
   clumps: { min: 1, max: 12, step: 1, def: 4 },
   clumpRoot: { min: 0, max: 100, step: 1, def: 10 },
   clumpTip: { min: 0, max: 100, step: 1, def: 65 },
@@ -46,10 +48,12 @@ export const CARD_PARAMS = {
   segLength: { min: 1, max: 32, step: 1, def: 8 },
   segWidth: { min: 1, max: 6, step: 1, def: 2 },
   planes: { min: 1, max: 3, step: 1, def: 1 },
+  /** 0 keeps the card out of the automatic choices of a hairstyle. */
+  auto: { min: 0, max: 1, step: 1, def: 1 },
 } as const satisfies Record<string, Range>;
 /** Parameters that only shape the mesh; changing them leaves the textures untouched. */
 export const MESH_KEYS = [
-  'meshLength', 'meshWidth', 'tipWidth', 'tipShape', 'tipStart', 'bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles', 'segLength', 'segWidth', 'planes',
+  'meshLength', 'meshWidth', 'tipWidth', 'tipShape', 'tipStart', 'bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles', 'segLength', 'segWidth', 'planes', 'auto',
 ] as const satisfies readonly (keyof typeof CARD_PARAMS)[];
 export type CardParam = keyof typeof CARD_PARAMS;
 export type Card = { name: string } & Record<CardParam, number>;
@@ -93,6 +97,20 @@ const hairDefaults = (): HairSettings => ({
 });
 const zoneChoice = (v: unknown) => (typeof v === 'string' && v.startsWith(CARD_CHOICE) ? v.slice(0, 45) : oneOf<string>(v, ZONE_CHOICES, 'auto'));
 
+/** A strip changed or added by hand, in centimetres. `card` is `zone` or a card choice. */
+export interface StripEdit {
+  id: number; gone?: true; layer: number; width: number; points: number[][]; normals: number[][]; card: string;
+  /** Width of each point, percent of the strip. Missing when all are 100. */
+  widths?: number[];
+  /** Turn of each point around the strip, in degrees. Missing when all are 0. */
+  rolls?: number[];
+}
+export type StripEdits = Record<'female' | 'male', StripEdit[]>;
+export const STRIP_POINTS = 6;
+export const STRIP_WIDTH: Omit<Range, 'def'> = { min: 0.5, max: 10, step: 0.1 };
+export const POINT_WIDTH: Range = { min: 25, max: 300, step: 1, def: 100 };
+export const POINT_ROLL: Range = { min: -180, max: 180, step: 1, def: 0 };
+
 export interface Project {
   version: number;
   prefix: string;
@@ -106,6 +124,7 @@ export interface Project {
   exportMaps: MapName[];
   mesh: MeshSettings;
   hair: HairSettings;
+  edits: StripEdits;
 }
 
 export function createCard(name: string, overrides: Partial<Card> = {}): Card {
@@ -139,13 +158,24 @@ export function defaultProject(): Project {
     exportMaps: [...MAPS],
     mesh: { ...MESH_DEFAULTS },
     hair: hairDefaults(),
+    edits: { female: [], male: [] },
   };
 }
 
-/** Values a card resets to: its own for the cards of a new project (also their copies), general ones for the rest. */
+/** Special cards the user can add. They only go where they are chosen, so adding one never changes a hairstyle. */
+export const CARD_TYPES: readonly Card[] = [
+  createCard('Soft Dense', { auto: 0, width: 16, count: 300, thickness: 3.2, rootVar: 70, clumps: 6, clumpTip: 60, lengthVar: 40, seed: 101 }),
+  createCard('Light', { auto: 0, tipShape: 1, width: 12, count: 80, thickness: 2.4, rootVar: 50, clumps: 5, clumpTip: 65, lengthVar: 45, seed: 102 }),
+  createCard('Bangs', { auto: 0, width: 14, count: 170, thickness: 2.6, rootVar: 25, clumps: 6, clumpRoot: 0, clumpTip: 96, lengthVar: 35, taper: 60, waveAmp: 4, frizz: 6, flyaways: 4, meshLength: 12, seed: 103 }),
+  createCard('Loose', { auto: 0, width: 8, count: 8, thickness: 2, rootVar: 60, clumps: 4, clumpTip: 25, waveAmp: 24, waveFreq: 0.8, frizz: 8, flyaways: 40, lengthVar: 60, seed: 104 }),
+  createCard('Crossed', { auto: 0, width: 10, count: 26, thickness: 2, rootVar: 80, clumps: 5, clumpTip: 10, waveAmp: 22, waveFreq: 0.7, frizz: 10, flyaways: 100, lengthVar: 60, seed: 105 }),
+  createCard('Neck Hair', { auto: 0, tipShape: 1, tipStart: 40, width: 9, count: 60, thickness: 2.2, rootVar: 100, clumps: 7, clumpTip: 55, waveAmp: 30, waveFreq: 0.6, frizz: 25, flyaways: 35, lengthVar: 80, taper: 80, meshLength: 6, segLength: 5, seed: 106 }),
+];
+
+/** Values a card resets to: its own for the cards of a new project and the special ones (also their copies), general ones for the rest. */
 export function cardDefaults(name: string): Card {
   const own = name.replace(/( copy)+$/, '');
-  return defaultProject().cards.find((c) => c.name === own) ?? createCard(name);
+  return { ...([...defaultProject().cards, ...CARD_TYPES].find((c) => c.name === own) ?? createCard(name)) };
 }
 
 const clamp = (v: unknown, r: Range): number => {
@@ -158,6 +188,32 @@ const oneOf = <T>(v: unknown, list: readonly T[], def: T): T => (list.includes(v
 export function sanitizePrefix(v: unknown): string {
   const s = typeof v === 'string' ? v.trim().replace(/[^\w-]+/g, '_').slice(0, 60) : '';
   return s || 'T_Hair';
+}
+
+function parseEdits(input: unknown): StripEdit[] {
+  const seen = new Set<number>();
+  return (Array.isArray(input) ? input.slice(0, 1000) : []).flatMap((raw: Partial<StripEdit> | null) => {
+    const list = (v: unknown, limit: number) => {
+      const ok = Array.isArray(v) && v.length === STRIP_POINTS
+        && v.every((p) => Array.isArray(p) && p.length === 3 && p.every((n) => typeof n === 'number' && Number.isFinite(n)));
+      return ok ? (v as number[][]).map((p) => p.map((n) => Math.min(limit, Math.max(-limit, n)))) : null;
+    };
+    const [points, normals] = [list(raw?.points, 100), list(raw?.normals, 1)];
+    const id = raw?.id;
+    if (!raw || !points || !normals || typeof id !== 'number' || !Number.isInteger(id) || id < 0 || seen.has(id)) return [];
+    seen.add(id);
+    const each = (v: unknown, r: Range) => {
+      const out = Array.isArray(v) && v.length === STRIP_POINTS ? v.map((n) => clamp(n, r)) : [];
+      return out.some((n) => n !== r.def) ? out : null;
+    };
+    const [widths, rolls] = [each(raw.widths, POINT_WIDTH), each(raw.rolls, POINT_ROLL)];
+    return [{
+      id, ...(raw.gone === true ? { gone: true as const } : {}), layer: Math.round(clamp(raw.layer, { min: 0, max: 2, step: 1, def: 0 })),
+      width: clamp(raw.width, { ...STRIP_WIDTH, def: 4 }), points, normals,
+      card: typeof raw.card === 'string' && raw.card.startsWith(CARD_CHOICE) ? raw.card.slice(0, 45) : 'zone',
+      ...(widths ? { widths } : {}), ...(rolls ? { rolls } : {}),
+    }];
+  });
 }
 
 /** Turns untrusted JSON into a valid project. Throws when it is not a project at all. */
@@ -181,7 +237,7 @@ export function parseProject(input: unknown): Project {
     const src = (c ?? {}) as Partial<Card>;
     const card = createCard(typeof src.name === 'string' && src.name.trim() ? src.name.slice(0, 40) : `Card ${i + 1}`);
     for (const k of Object.keys(CARD_PARAMS) as CardParam[]) card[k] = clamp(src[k], CARD_PARAMS[k]);
-    for (const k of ['count', 'clumps', 'seed', 'segLength', 'segWidth', 'planes', 'tipShape'] as const) card[k] = Math.round(card[k]);
+    for (const k of ['count', 'clumps', 'seed', 'segLength', 'segWidth', 'planes', 'tipShape', 'auto'] as const) card[k] = Math.round(card[k]);
     return card;
   });
   const rawMesh = (raw.mesh ?? {}) as Partial<MeshSettings>;
@@ -210,5 +266,6 @@ export function parseProject(input: unknown): Project {
       alpha: oneOf(rawMesh.alpha, ['mask', 'blend'] as const, 'mask'), embedTextures: bool('embedTextures'), inZip: bool('inZip'),
     },
     hair,
+    edits: { female: parseEdits(raw.edits?.female), male: parseEdits(raw.edits?.male) },
   };
 }
