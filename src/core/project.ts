@@ -104,9 +104,15 @@ export interface StripEdit {
   widths?: number[];
   /** Turn of each point around the strip, in degrees. Missing when all are 0. */
   rolls?: number[];
+  /** Hairstyle length it was drawn with, so it ends where the user stopped. Missing when it is 100. */
+  drawn?: number;
 }
 export type StripEdits = Record<'female' | 'male', StripEdit[]>;
 export const STRIP_POINTS = 6;
+/** Most strips changed or added in a hairstyle. */
+export const MAX_EDITS = 1000;
+/** Distance to the skin of a drawn strip, in centimetres. */
+export const DRAW_HEIGHT: Range = { min: 0.1, max: 4, step: 0.1, def: 0.3 };
 export const STRIP_WIDTH: Omit<Range, 'def'> = { min: 0.5, max: 10, step: 0.1 };
 export const POINT_WIDTH: Range = { min: 25, max: 300, step: 1, def: 100 };
 export const POINT_ROLL: Range = { min: -180, max: 180, step: 1, def: 0 };
@@ -192,7 +198,7 @@ export function sanitizePrefix(v: unknown): string {
 
 function parseEdits(input: unknown): StripEdit[] {
   const seen = new Set<number>();
-  return (Array.isArray(input) ? input.slice(0, 1000) : []).flatMap((raw: Partial<StripEdit> | null) => {
+  return (Array.isArray(input) ? input.slice(0, MAX_EDITS) : []).flatMap((raw: Partial<StripEdit> | null) => {
     const list = (v: unknown, limit: number) => {
       const ok = Array.isArray(v) && v.length === STRIP_POINTS
         && v.every((p) => Array.isArray(p) && p.length === 3 && p.every((n) => typeof n === 'number' && Number.isFinite(n)));
@@ -206,12 +212,14 @@ function parseEdits(input: unknown): StripEdit[] {
       const out = Array.isArray(v) && v.length === STRIP_POINTS ? v.map((n) => clamp(n, r)) : [];
       return out.some((n) => n !== r.def) ? out : null;
     };
+    const drawn = clamp(raw.drawn, HAIR_PARAMS.length);
     const [widths, rolls] = [each(raw.widths, POINT_WIDTH), each(raw.rolls, POINT_ROLL)];
     return [{
       id, ...(raw.gone === true ? { gone: true as const } : {}), layer: Math.round(clamp(raw.layer, { min: 0, max: 2, step: 1, def: 0 })),
       width: clamp(raw.width, { ...STRIP_WIDTH, def: 4 }), points, normals,
       card: typeof raw.card === 'string' && raw.card.startsWith(CARD_CHOICE) ? raw.card.slice(0, 45) : 'zone',
       ...(widths ? { widths } : {}), ...(rolls ? { rolls } : {}),
+      ...(drawn !== HAIR_PARAMS.length.def ? { drawn } : {}),
     }];
   });
 }

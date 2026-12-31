@@ -3,17 +3,22 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { HeadMesh, Piece } from '../core/hair';
 import type { V3 } from '../core/mesh';
 import type { Project } from '../core/project';
+import type { Sight } from '../core/strips';
 import { ALPHA_CUTOFF } from '../export/glb';
 import { h } from './dom';
 import { Gizmo, RING, type GizmoPart, type GizmoState } from './gizmo';
 
 export type Shading = 'material' | 'wire' | 'uv';
 /** Editing in a hairstyle. `handles` are the points of the selected strip and `curve` a finer line through them, in centimetres. */
-export interface StripView { strip: number | null; handles: V3[]; curve: V3[]; gizmo: GizmoState | null }
+export interface StripView { strip: number | null; handles: V3[]; curve: V3[]; gizmo: GizmoState | null; /** Dragging over the head draws a strip. */ drawing: boolean }
 /** Change of a point since its drag started. Movement in centimetres, with the position of the camera. */
 export type PointChange = { kind: 'move'; move: V3; eye: V3 } | { kind: 'roll'; degrees: number } | { kind: 'width'; factor: number };
 export interface StripEvents {
   onStrip(id: number | null): void;
+  /** The pointer is over the head, where a line can start. */
+  canDraw(sight: Sight): boolean;
+  /** A line is being drawn. The first `start` may refuse it by giving false. */
+  onDraw(step: 'start' | 'move' | 'end', sight: Sight): boolean;
   /** A point was clicked. */
   onPoint(point: number): void;
   /** `done` is true once, when the drag ends. */
@@ -53,6 +58,8 @@ export class View3D {
   private pickedMaterial = new THREE.MeshBasicMaterial({ color: 0xd58a55, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
   /** Shows the selected strip faintly through the hair that covers it. */
   private ghostMaterial = new THREE.MeshBasicMaterial({ color: 0xffb27a, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthTest: false });
+  /** Steps of the line drawn since the last frame. */
+  private pending: Sight[] = [];
   private frame = 0;
   private framed = false;
 
@@ -91,6 +98,7 @@ export class View3D {
       if (e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
       const ray = this.rayAt(e);
       const hit = ray.intersectObjects([...this.group.children, ...(this.head.visible ? this.head.children : [])], false)[0];
+      if (this.edit?.drawing) return;
       if (this.edit) this.events.onStrip((hit?.object.userData.strip as number | undefined) ?? null);
       else if (hit?.object.userData.index !== undefined) this.onPick(hit.object.userData.index as number, e.ctrlKey || e.metaKey || e.shiftKey);
     });
@@ -106,6 +114,12 @@ export class View3D {
   private eye(): V3 {
     const { x, y, z } = this.camera.position;
     return [x * 100, y * 100, z * 100];
+  }
+
+  private sight(e: PointerEvent): Sight {
+    const d = this.rayAt(e).ray.direction;
+    const look = this.camera.getWorldDirection(new THREE.Vector3());
+    return { eye: this.eye(), way: [d.x, d.y, d.z], look: [look.x, look.y, look.z] };
   }
 
   /** Index of the handle under the pointer, or -1. */
@@ -196,9 +210,17 @@ export class View3D {
 
   /** Dragging of points and gizmo. Runs before the orbit controls and keeps the event from them. */
   private addDragging(canvas: HTMLCanvasElement): void {
+    let line: number | null = null; // pointer that draws
     let drag: { point: number; read: (e: PointerEvent) => PointChange | null; pointer: number; last: PointChange | null } | null = null;
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || drag) return;
+      if (e.button !== 0 || drag || line !== null) return;
+      if (this.edit?.drawing) {
+        if (!this.events.onDraw('start', this.sight(e))) return;
+        e.stopImmediatePropagation();
+        line = e.pointerId;
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
       let point = this.handleAt(e);
       const part = point < 0 ? this.gizmoAt(e) : null;
       if (part) point = this.gizmo.state!.point;
@@ -211,8 +233,15 @@ export class View3D {
       canvas.style.cursor = 'grabbing';
     }, { capture: true });
     canvas.addEventListener('pointermove', (e) => {
+      if (line !== null) {
+        // fast movements come grouped, and each step shapes the line
+        if (e.pointerId === line) for (const step of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) this.pending.push(this.sight(step));
+        if (e.pointerId === line) this.schedule();
+        return;
+      }
       if (!drag) {
         if (!this.edit) return;
+        if (this.edit.drawing) { canvas.style.cursor = !e.buttons && this.events.canDraw(this.sight(e)) ? 'crosshair' : ''; return; }
         const point = this.handleAt(e);
         const part = point < 0 ? this.gizmoAt(e) : null;
         canvas.style.cursor = point < 0 && !part ? '' : 'grab';
@@ -226,6 +255,13 @@ export class View3D {
       this.events.onDrag(drag.point, change, false);
     });
     const end = (e: PointerEvent) => {
+      if (line !== null && e.pointerId === line) {
+        e.stopImmediatePropagation();
+        line = null;
+        this.drawPending();
+        this.events.onDraw('end', this.sight(e));
+        return;
+      }
       if (!drag || e.pointerId !== drag.pointer) return;
       e.stopImmediatePropagation(); // letting go is not a click on the hair behind
       const { point, last } = drag;
@@ -238,12 +274,18 @@ export class View3D {
     canvas.addEventListener('pointercancel', end, { capture: true });
   }
 
+  private drawPending(): void {
+    const steps = this.pending;
+    this.pending = [];
+    for (const s of steps) this.events.onDraw('move', s);
+  }
+
   private setEdit(edit: StripView | null): void {
     this.edit = edit;
     for (const o of this.handles.children) if (o instanceof THREE.Line) o.geometry.dispose();
     this.handles.clear();
     this.gizmo.set(edit?.gizmo ?? null);
-    if (!edit?.handles.length) return;
+    if (!edit?.curve.length) return;
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(edit.curve.map((p) => new THREE.Vector3(...p).multiplyScalar(0.01))), this.lineMaterial);
     line.renderOrder = 10;
     this.handles.add(line);
@@ -393,6 +435,7 @@ export class View3D {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      this.drawPending();
       // handles keep the same size on screen
       const pixel = (Math.tan((this.camera.fov * Math.PI) / 360) * 2) / (this.el.clientHeight || 1);
       this.gizmo.update(this.camera, pixel);

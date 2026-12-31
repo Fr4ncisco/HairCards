@@ -5,7 +5,7 @@ import { createRng, subSeed } from './rng';
 import type { Skull } from './skull';
 
 /** One strip of a hairstyle, in centimetres. Layer 0 lies closest to the head. */
-export interface Strip { layer: number; width: number; points: number[][]; normals: number[][]; widths?: number[]; rolls?: number[] }
+export interface Strip { layer: number; width: number; points: number[][]; normals: number[][]; widths?: number[]; rolls?: number[]; drawn?: number }
 export type Hairstyles = Record<'female' | 'male', { strips: Strip[] }>;
 
 /** `index` is the card it shows. `strip` identifies the strip in a hairstyle. */
@@ -82,7 +82,7 @@ export interface StripPath { width: number; length: number; frameAt(t: number): 
 
 export function stripPath(strip: Strip, card: Card, project: Project, skull: Skull | null = null): StripPath {
   const last = strip.points.length - 1;
-  const scale = project.hair.length / 100;
+  const scale = project.hair.length / (strip.drawn ?? 100);
   const { place, partOf } = byLength(strip.points);
   const width = (strip.width / 100) * (project.hair.width / 100);
   const curve = (t: number): V3 => {

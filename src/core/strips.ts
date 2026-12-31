@@ -32,7 +32,8 @@ export function deleteStrip(project: Project, styles: Hairstyles, style: StyleNa
   else saveStrip(project, style, { ...strip, gone: true });
 }
 
-const nextId = (project: Project, style: StyleName) => Math.max(FIRST_ADDED - 1, ...project.edits[style].map((e) => e.id)) + 1;
+/** Id for the next strip added by hand. */
+export const nextId = (project: Project, style: StyleName) => Math.max(FIRST_ADDED - 1, ...project.edits[style].map((e) => e.id)) + 1;
 
 /** Direction the hair faces at a point. */
 function facing(q: V3, skull: Skull): V3 {
@@ -111,6 +112,97 @@ export function movePoint(strip: StripEdit, index: number, target: V3, influence
   const move = add(to, from[index], -1);
   const points = from.map((p, i) => add(p, move, i === 0 && index !== 0 ? 0 : reachOf(Math.abs(i - index), influence)));
   return { ...strip, ...settle(from, points, strip.normals as V3[], skull, index) };
+}
+
+/** Leaves the head without hair. */
+export function emptyStyle(project: Project, styles: Hairstyles, style: StyleName): void {
+  project.edits[style] = styles[style].strips.map((s, id) => ({ ...structuredClone(s), id, card: 'zone', gone: true }));
+}
+
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const apart = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** A line from the camera through the pointer. `look` is the direction of the camera. In centimetres. */
+export interface Sight { eye: V3; way: V3; look: V3 }
+
+/** First point on the way that is `height` away from the skin. */
+export function castRay({ eye, way }: Sight, height: number, skull: Skull): V3 | null {
+  for (let t = 0; t < 400;) {
+    const d = skull.distance(add(eye, way, t)) - height;
+    if (d < 0.01) return add(eye, way, t);
+    t += Math.max(0.05, d * 0.7);
+  }
+  return null;
+}
+
+/** Line drawn by the user so far. `hanging` is true once it left the head. */
+export interface Stroke { path: V3[]; hanging: boolean }
+
+/** Starts a line on the head, or gives null when the pointer is not over it. */
+export function startStroke(sight: Sight, height: number, skull: Skull): Stroke | null {
+  const p = castRay(sight, height, skull);
+  return p && { path: [p], hanging: false };
+}
+
+/** Follows the skin while it can. Past the edge of the head the line hangs at the same distance from the camera. */
+export function extendStroke(stroke: Stroke, sight: Sight, height: number, skull: Skull): void {
+  const last = stroke.path[stroke.path.length - 1];
+  const { eye, way, look } = sight;
+  const flat = add(eye, way, dot(add(last, eye, -1), look) / dot(way, look));
+  const hit = castRay(sight, height, skull);
+  const hidden = !!hit && dot(add(hit, flat, -1), way) < 0;
+  // a hit far behind is another part of the head, such as the neck behind a lock over the jaw
+  const near = !!hit && !stroke.hanging && apart(hit, last) <= 0.8 + 3 * apart(flat, last);
+  stroke.hanging = !(near || hidden);
+  const next = near || hidden ? hit! : flat;
+  if (apart(next, last) > 0.15) stroke.path.push(next);
+}
+
+/** Strip along a drawn line, or null when the line is too short or cannot stay out of the head. */
+export function strokeStrip(id: number, { path }: Stroke, options: { width: number; height: number; card: string }, skull: Skull): StripEdit | null {
+  let line = path;
+  for (let pass = 0; pass < 3; pass++) {
+    line = line.map((p, i) => (i && i < line.length - 1 ? add(add([p[0] / 2, p[1] / 2, p[2] / 2], line[i - 1], 0.25), line[i + 1], 0.25) : p));
+  }
+  const sums = [0];
+  for (let i = 1; i < line.length; i++) sums.push(sums[i - 1] + apart(line[i], line[i - 1]));
+  const total = sums[sums.length - 1];
+  if (total < 1.5) return null;
+  const at = (s: number): V3 => {
+    const i = Math.max(1, sums.findIndex((v) => v >= s));
+    return add(line[i - 1], add(line[i], line[i - 1], -1), (s - sums[i - 1]) / (sums[i] - sums[i - 1] || 1));
+  };
+  const raw = Array.from({ length: STRIP_POINTS }, (_, i) => at((total * i) / (STRIP_POINTS - 1) - 1e-6));
+  raw[0] = toHeight(raw[0], Math.min(options.height, 0.2), skull); // hair grows from the skin
+  let points: V3[] | null = null;
+  for (let out = 0; out < 4 && !points; out++) points = pushOut(raw.map((p) => (skull.distance(p) < out * 0.6 ? toHeight(p, out * 0.6, skull) : p)), skull, -1);
+  if (!points) return null;
+  // Normals across the strip. Where it points straight out of the head they carry on from the previous point.
+  let before: V3 | null = null;
+  const normals = points.map((p, i, all) => {
+    const along = unit(add(all[Math.min(all.length - 1, i + 1)], all[Math.max(0, i - 1)], -1));
+    const across = (v: V3) => add(v, along, -dot(v, along));
+    let n = across(facing(p, skull));
+    if (before) n = add(n, across(before), 0.35);
+    if (Math.hypot(...n) < 0.05) n = across(Math.abs(along[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1]);
+    before = unit(n);
+    return before;
+  });
+  const layer = options.height < 0.6 ? 0 : options.height < 1.3 ? 1 : 2;
+  return { id, layer, width: options.width, points: points.map((p) => p.map(round)), normals: normals.map((n) => n.map(round)), card: options.card };
+}
+
+/** Saves the strip of a drawn line with the given id, and its mirror with the next one. False when there is no strip yet. */
+export function saveStroke(project: Project, style: StyleName, id: number, stroke: Stroke, options: { width: number; height: number; card: string; mirror: boolean }, skull: Skull): boolean {
+  project.edits[style] = project.edits[style].filter((e) => e.id < id);
+  const line = strokeStrip(id, stroke, options, skull);
+  if (!line) return false;
+  const { length } = project.hair;
+  const strip: StripEdit = length === 100 ? line : { ...line, drawn: length };
+  saveStrip(project, style, strip);
+  // a line along the middle would only repeat itself
+  if (options.mirror && strip.points.some((p) => Math.abs(p[0]) > 0.7)) copyStrip(project, style, strip, true, skull);
+  return true;
 }
 
 /** Part of a change that reaches a point `d` places away. */

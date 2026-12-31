@@ -16,7 +16,7 @@
 ## What it does not do
 
 - It does not turn photos into hair, simulate physics or offer an API or command line.
-- Hairstyles cannot be edited strand by strand. The user can move single strips by hand in the 3D view, with Edit strips.
+- Hairstyles cannot be edited strand by strand. The user can move single strips by hand in the 3D view with Edit strips, add new ones with Draw, or start from a bare head with Empty.
 - GLB files were checked in Blender 5.2. They have not been checked in Unreal Engine yet.
 
 ## How to help a user
