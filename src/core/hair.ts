@@ -22,10 +22,17 @@ export function curvePoint(p: number[][], u: number): V3 {
   }) as V3;
 }
 
-/** Cards sorted from densest to sparsest and split among the three layers. */
+/** Cards a hairstyle may use on its own. All of them when every one was left out. */
+function automatic(cards: Card[]): number[] {
+  const all = cards.map((_, i) => i);
+  const some = all.filter((i) => cards[i].auto);
+  return some.length ? some : all;
+}
+
+/** Automatic cards sorted from densest to sparsest and split among the three layers. */
 export function cardsByLayer(cards: Card[]): [number[], number[], number[]] {
   const density = (c: Card) => (c.count * c.thickness) / c.width;
-  const order = cards.map((_, i) => i).sort((a, b) => density(cards[b]) - density(cards[a]) || a - b);
+  const order = automatic(cards).sort((a, b) => density(cards[b]) - density(cards[a]) || a - b);
   const a = Math.ceil(order.length * 0.375);
   const b = Math.ceil(order.length * 0.625);
   const [dense, mid, sparse] = [order.slice(0, a), order.slice(a, b), order.slice(b)];
@@ -105,11 +112,16 @@ export function zoneOf({ points }: Pick<Strip, 'points'>): Zone {
   return Math.atan2(Math.abs(x), z + 1.2) > (120 * Math.PI) / 180 ? 'back' : 'sides';
 }
 
+function randomCard({ cards, hair }: Project, id: number): number {
+  const pool = automatic(cards);
+  return pool[Math.floor(createRng(subSeed(hair.shuffle, 5, id))() * pool.length)];
+}
+
 /** Card for a strip added by hand: the choice of its zone, on its own turn. */
 function cardForAdded(project: Project, strip: Strip, id: number): number {
   const layers = cardsByLayer(project.cards);
   const choice = project.hair[zoneOf(strip)];
-  if (choice === 'random') return Math.floor(createRng(subSeed(project.hair.shuffle, 5, id))() * project.cards.length);
+  if (choice === 'random') return randomCard(project, id);
   const named = project.cards.findIndex((c) => CARD_CHOICE + c.name === choice);
   const level = ['dense', 'medium', 'sparse'].indexOf(choice);
   const pool = layers[level < 0 ? strip.layer : level];
@@ -128,7 +140,7 @@ export function assignCards(project: Project, strips: Strip[]): number[] {
     const zone = zoneOf(s);
     const turn = perZone[zone]++;
     const choice = hair[zone];
-    if (choice === 'random') return Math.floor(createRng(subSeed(hair.shuffle, 5, i))() * cards.length);
+    if (choice === 'random') return randomCard(project, i);
     if (choice.startsWith(CARD_CHOICE)) {
       const k = cards.findIndex((c) => c.name === choice.slice(CARD_CHOICE.length));
       return k < 0 ? auto : k;

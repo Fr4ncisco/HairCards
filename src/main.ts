@@ -1,6 +1,6 @@
 import './ui/style.css';
 import {
-  CARD_CHOICE, CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
+  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
   type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
@@ -21,7 +21,7 @@ const app = document.getElementById('app')!;
 
 const GROUPS: [TextKey, CardParam[]][] = [
   ['g_strands', ['count', 'thickness', 'thicknessVar']],
-  ['g_length', ['length', 'lengthVar', 'taper']],
+  ['g_length', ['length', 'lengthVar', 'taper', 'rootVar']],
   ['g_clumping', ['clumps', 'clumpRoot', 'clumpTip']],
   ['g_shape', ['waveAmp', 'waveFreq', 'curl', 'frizz', 'flyaways']],
 ];
@@ -30,14 +30,17 @@ const MESH_GROUPS: [TextKey, CardParam[]][] = [
   ['tip', ['tipShape', 'tipStart', 'tipWidth']],
   ['g_bend', ['bend', 'bendPos', 'twist', 'cup', 'meshWave', 'meshWaveCycles']],
   ['g_topology', ['segLength', 'segWidth', 'planes']],
+  ['g_use', ['auto']],
 ];
+/** Settings with two named values instead of a slider. */
+const CHOICES: Partial<Record<CardParam, [TextKey, TextKey]>> = { tipShape: ['rectangular', 'pointed'], auto: ['autoOff', 'autoOn'] };
 /** Card settings a hairstyle takes from its own curves instead. */
 const CURVE_KEYS: CardParam[] = ['meshLength', 'meshWidth', 'bend', 'bendPos'];
 const UNITS: Partial<Record<CardParam, string>> = {
   thickness: 'px', meshLength: 'cm', meshWidth: 'cm', bend: '°', twist: '°', cup: '°',
 };
 const UNITLESS = new Set<string>(['count', 'clumps', 'waveFreq', 'seed', 'width', 'meshWaveCycles', 'segLength', 'segWidth', 'planes']);
-const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl', meshWidth: 'h_meshWidth', bendPos: 'h_bendPos', planes: 'h_planes' };
+const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl', meshWidth: 'h_meshWidth', bendPos: 'h_bendPos', planes: 'h_planes', rootVar: 'h_rootVar', auto: 'h_auto' };
 const isMeshKey = (k: CardParam) => (MESH_KEYS as readonly CardParam[]).includes(k);
 
 function start(): void {
@@ -273,6 +276,15 @@ function start(): void {
       changed();
     };
     const move = (d: number) => { cards.splice(sel + d, 0, ...cards.splice(sel, 1)); selectOnly(sel + d); changed(); };
+    const types = h('select', { disabled: cards.length >= MAX_CARDS, title: t('h_addType'), 'aria-label': t('addType') },
+      h('option', { value: '' }, `${t('addType')}…`), ...CARD_TYPES.map((c, i) => h('option', { value: String(i) }, c.name)));
+    types.addEventListener('change', () => {
+      // zones and strips find cards by name, so every one needs its own
+      const type = CARD_TYPES[Number(types.value)];
+      let name = type.name;
+      while (cards.some((c) => c.name === name)) name += ' copy';
+      insert({ ...type, name: name.slice(0, 40), seed: name === type.name ? type.seed : randomSeed() });
+    });
     cardTools.replaceChildren(
       h('button', { disabled: cards.length >= MAX_CARDS, onclick: () => insert(createCard(`Card ${cards.length + 1}`, { seed: randomSeed() })) }, t('add')),
       h('button', { disabled: cards.length + picked.length > MAX_CARDS, onclick: () => insert(...picked.map((i) => ({ ...cards[i], name: `${cards[i].name} copy`.slice(0, 40) }))) }, t('duplicate')),
@@ -286,6 +298,7 @@ function start(): void {
       }, t('remove')),
       h('button', { disabled: picked.length > 1 || sel === 0, title: t('moveLeft'), 'aria-label': t('moveLeft'), onclick: () => move(-1) }, '←'),
       h('button', { disabled: picked.length > 1 || sel === cards.length - 1, title: t('moveRight'), 'aria-label': t('moveRight'), onclick: () => move(1) }, '→'),
+      types,
     );
 
     trisLabel.hidden = lightBox.hidden = !in3d;
@@ -366,11 +379,10 @@ function start(): void {
       });
       const headBox = h('input', { type: 'checkbox', checked: hair.showHead });
       headBox.addEventListener('change', () => { hair.showHead = headBox.checked; commit(); meshLive(); });
-      const param = (k: CardParam) => k === 'tipShape' ? select(t(k), String(card[k]), [['0', t('rectangular')], ['1', t('pointed')]], (v) => {
-        for (const c of picked) c.tipShape = Number(v);
-        commit();
-        meshLive();
-      }) : slider({
+      const param = (k: CardParam) => CHOICES[k] ? select(t(k), String(card[k]), CHOICES[k].map((text, i) => [String(i), t(text)] as const), (v) => {
+        for (const c of picked) c[k] = Number(v);
+        changed();
+      }, HINTS[k] && t(HINTS[k])) : slider({
         label: t(k), hint: HINTS[k] && t(HINTS[k]), value: card[k], ...CARD_PARAMS[k],
         unit: UNITS[k] ?? (UNITLESS.has(k) ? '' : '%'),
         onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); if (isMeshKey(k)) meshLive(); else live(); },

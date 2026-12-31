@@ -96,9 +96,11 @@ export function buildCard(card: Card, rect: CardRect): CardGeometry {
     const slowNoise = createNoise(r, 8);
     const frizz = (card.frizz / 100) * (isFly ? 1.8 : 1);
     const rootY = r() * 0.006 * usableH;
+    // Own generator, so cards without it keep their strands.
+    const start = card.rootVar ? (card.rootVar / 100) * 0.35 * Math.pow(createRng(subSeed(card.seed, 6, s))(), 1.5) : 0;
 
     for (let i = 0; i < ptsPer; i++) {
-      const t = i / segments;
+      const t = start + (1 - start) * (i / segments);
       const grow = smooth(0, 0.22, t);
       const hold = isFly ? 0.25 : 1;
       const pull = mix(card.clumpRoot, card.clumpTip, Math.pow(t, 0.8)) / 100 * hold;
@@ -134,8 +136,9 @@ export function buildCard(card: Card, rect: CardRect): CardGeometry {
       let tz = (pz[b] - pz[a]) * halfW * 0.5;
       const l = Math.hypot(tx, ty, tz) || 1;
       tx /= l; ty /= l; tz /= l;
-      const t = i / segments;
-      const w = taper > 0 && t > 1 - taper ? Math.pow((1 - t) / taper, 0.7) : 1;
+      const t = start + (1 - start) * (i / segments);
+      const thin = start > 0 ? Math.min(1, 0.15 + (t - start) / 0.12) : 1;
+      const w = thin * (taper > 0 && t > 1 - taper ? Math.pow((1 - t) / taper, 0.7) : 1);
       const hw = thick * w;
       bounds.x0 = Math.min(bounds.x0, px[i] - hw);
       bounds.x1 = Math.max(bounds.x1, px[i] + hw);

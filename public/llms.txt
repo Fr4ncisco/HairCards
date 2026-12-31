@@ -16,7 +16,7 @@
 ## What it does not do
 
 - It does not turn photos into hair, simulate physics or offer an API or command line.
-- Hairstyles cannot be edited strand by strand or strip by strip.
+- Hairstyles cannot be edited strand by strand. The user can move single strips by hand in the 3D view, with Edit strips.
 - GLB files were checked in Blender 5.2. They have not been checked in Unreal Engine yet.
 
 ## How to help a user
@@ -30,7 +30,7 @@ An assistant can also write a design as a JSON file. The user loads it with the 
 
 ## Design file (JSON)
 
-Only `cards` is required, with at least one card. Missing values use the default, and values out of range are clamped. Cards go from left to right in the atlas, with roots at the top. A good atlas mixes dense cards (count 300 or more, width 14 to 16), medium ones (around 150) and sparse ones (under 50).
+Only `cards` is required, with at least one card. Missing values use the default, and values out of range are clamped. Cards go from left to right in the atlas, with roots at the top. A good atlas mixes dense cards (count 300 or more, width 14 to 16), medium ones (around 150) and sparse ones (under 50). Special cards, such as bangs (many clumps, clumpTip near 90) or short neck hair (high rootVar and lengthVar), work best with `auto` 0 and a zone set to them.
 
 ```json
 {
@@ -60,6 +60,7 @@ Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as
 | length | 20 | 100 | 97 | Strand length, percent of the card |
 | lengthVar | 0 | 100 | 25 | Length variation, percent |
 | taper | 0 | 100 | 45 | How much each strand thins at the tip |
+| rootVar | 0 | 100 | 0 | Strands start at different heights, percent; hides the straight root line |
 | clumps | 1 | 12 | 4 | Number of clumps |
 | clumpRoot | 0 | 100 | 10 | Clumping strength at the root |
 | clumpTip | 0 | 100 | 65 | Clumping strength at the tip |
@@ -83,3 +84,4 @@ Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as
 | segLength | 1 | 32 | 8 | Segments along the card |
 | segWidth | 1 | 6 | 2 | Segments across the card |
 | planes | 1 | 3 | 1 | 1 single, 2 cross, 3 triple cross |
+| auto | 0 | 1 | 1 | 1 lets hairstyles use the card on their own, 0 only in zones and strips where it is chosen |
