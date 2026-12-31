@@ -14,7 +14,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
 
 interface SliderOptions {
   label: string; hint?: string; value: number; min: number; max: number; step: number; unit?: string;
-  onInput: (v: number) => void; onCommit: () => void;
+  onInput: (v: number) => void; onCommit: () => void; reset?: HTMLElement;
 }
 
 export function slider(o: SliderOptions): HTMLElement {
@@ -33,7 +33,7 @@ export function slider(o: SliderOptions): HTMLElement {
   number.addEventListener('change', () => { number.value = range.value; o.onCommit(); });
   paint();
   return h('div', { className: 'row slider', title: o.hint ?? '' },
-    h('span', { className: 'label' }, o.label), range, h('span', { className: 'num' }, number, h('i', {}, o.unit ?? '')));
+    h('span', { className: 'label' }, o.label), range, h('span', { className: 'num' }, number, h('i', {}, o.unit ?? '')), o.reset ?? '');
 }
 
 export function select<T extends string>(label: string, value: T, options: readonly (readonly [T, string])[], onChange: (v: T) => void, hint = ''): HTMLElement {

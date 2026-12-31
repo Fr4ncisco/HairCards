@@ -1,6 +1,6 @@
 import './ui/style.css';
 import {
-  CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, createCard, defaultProject, parseProject, sanitizePrefix,
+  CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
   type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
@@ -89,9 +89,26 @@ function start(): void {
     }
   });
 
-  const live = () => preview.invalidate();
+  /** Reset buttons of the current panel. They only show when there is something to reset. */
+  let resets: { el: HTMLElement; same: () => boolean }[] = [];
+  const syncResets = () => { for (const r of resets) r.el.classList.toggle('off', r.same()); };
+  const resetButton = (label: string, same: () => boolean, reset: () => void) => {
+    const text = `${t('reset')} ${label}`;
+    const el = h('button', {
+      className: 'reset', title: text, 'aria-label': text,
+      onclick: (e: Event) => { e.preventDefault(); reset(); changed(); }, // preventDefault keeps a section from folding
+    }, '↺');
+    resets.push({ el, same });
+    return el;
+  };
+  /** Reset button for some keys of a settings object. */
+  const resetKeys = <K extends string>(label: string, target: Record<K, unknown>, def: Record<K, unknown>, ...keys: K[]) =>
+    resetButton(label, () => keys.every((k) => target[k] === def[k]), () => { for (const k of keys) target[k] = def[k]; });
+
+  const live = () => { syncResets(); preview.invalidate(); };
   /** Rebuilds the 3D cards. Cheap: the textures are not touched. */
   const meshLive = () => {
+    syncResets();
     if (!in3d || !view3d) return;
     renderer.setProject(store.project);
     view3d.setShading(shading);
@@ -243,6 +260,8 @@ function start(): void {
 
   function drawPanel(): void {
     const p = store.project;
+    const def = defaultProject();
+    resets = [];
     const check = (k: keyof MeshSettings & ('trimUv' | 'roundNormals' | 'vertexColors' | 'inZip'), hint = '') => {
       const box = h('input', { type: 'checkbox', checked: p.mesh[k] });
       box.addEventListener('change', () => { p.mesh[k] = box.checked; commit(); meshLive(); });
@@ -254,11 +273,15 @@ function start(): void {
       const picked = ids.map((i) => p.cards[i]);
       const lead = ids.indexOf(preview.selected);
       const many = picked.length > 1;
+      const defs = picked.map((c) => cardDefaults(c.name));
+      const resetCards = (label: string, keys: CardParam[]) => resetButton(label,
+        () => picked.every((c, i) => keys.every((k) => c[k] === defs[i][k])),
+        () => picked.forEach((c, i) => { for (const k of keys) c[k] = defs[i][k]; }));
       let base: number[] | null = null;
       const hair = p.hair;
       const styled = tab === 'mesh' && hair.style !== 'cards';
       const hairParam = (k: HairParam, label: TextKey) => slider({
-        label: t(label), value: hair[k], ...HAIR_PARAMS[k], unit: '%', onInput: (v) => { hair[k] = v; meshLive(); }, onCommit: commit,
+        label: t(label), value: hair[k], ...HAIR_PARAMS[k], unit: '%', onInput: (v) => { hair[k] = v; meshLive(); }, onCommit: commit, reset: resetKeys(t(label), hair, def.hair, k),
       });
       const headBox = h('input', { type: 'checkbox', checked: hair.showHead });
       headBox.addEventListener('change', () => { hair.showHead = headBox.checked; commit(); meshLive(); });
@@ -271,6 +294,7 @@ function start(): void {
         unit: UNITS[k] ?? (UNITLESS.has(k) ? '' : '%'),
         onInput: (v) => { base ??= picked.map((c) => c[k]); editCards(picked, base, lead, k, v, editMode); if (isMeshKey(k)) meshLive(); else live(); },
         onCommit: () => { base = null; commit(); },
+        reset: resetCards(t(k), [k]),
       });
       const name = h('input', { type: 'text', value: card.name, maxLength: 40 });
       name.addEventListener('change', () => { card.name = name.value.trim() || card.name; name.value = card.name; commit(); preview.refresh(); });
@@ -279,24 +303,24 @@ function start(): void {
           ? h('div', { className: 'multi' }, h('b', {}, `${picked.length} ${t('cardsSelected')}`),
             select<EditMode>(t('editMode'), editMode, [['offset', t('offset')], ['match', t('match')]], (v) => { editMode = v; }, t('h_editMode')))
           : h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
-        ...(styled ? [group(t('g_hair'), hairParam('length', 'hairLength'), hairParam('width', 'hairWidth'), hairParam('volume', 'hairVolume'),
+        ...(styled ? [group([t('g_hair'), resetKeys(t('g_hair'), hair, def.hair, 'length', 'width', 'volume', 'showHead')], hairParam('length', 'hairLength'), hairParam('width', 'hairWidth'), hairParam('volume', 'hairVolume'),
           h('label', { className: 'check', title: t('h_showHead') }, headBox, t('showHead')), h('p', { className: 'note' }, t('hairNote')))] : []),
         ...(tab === 'mesh' ? MESH_GROUPS : GROUPS)
           .map(([title, keys]) => [title, keys.filter((k) => !styled || !CURVE_KEYS.includes(k))] as const)
           .filter(([, keys]) => keys.length)
-          .map(([title, keys]) => group(t(title), ...keys.map(param))),
+          .map(([title, keys]) => group([t(title), resetCards(t(title), keys)], ...keys.map(param))),
         tab === 'mesh'
           ? group(t('g_meshAll'), check('trimUv'), check('roundNormals', t('h_roundNormals')), check('vertexColors', t('h_vertexColors')))
-          : group(t('g_layout'), param('width'), param('seed'),
+          : group([t('g_layout'), resetCards(t('g_layout'), ['width', 'seed'])], param('width'), param('seed'),
           h('button', { className: 'wide', onclick: () => { for (const c of picked) c.seed = randomSeed(); changed(); } }, `${t('randomSeed')} ${t('seed').toLowerCase()}`)),
       );
     } else if (tab === 'color') {
       const c = p.color;
       panel.replaceChildren(
         h('div', { className: 'swatches' }, ...(['root', 'tip', 'accent'] as const).map((k) =>
-          swatch(t(k), c[k], (v) => { c[k] = v; live(); }, commit))),
+          swatch(t(k), c[k], (v) => { c[k] = v; live(); }, commit)), resetKeys(t('color'), c, def.color, 'root', 'tip', 'accent')),
         ...(Object.keys(COLOR_PARAMS) as ColorParam[]).map((k) => slider({
-          label: t(k), value: c[k], ...COLOR_PARAMS[k], unit: '%', onInput: (v) => { c[k] = v; live(); }, onCommit: commit,
+          label: t(k), value: c[k], ...COLOR_PARAMS[k], unit: '%', onInput: (v) => { c[k] = v; live(); }, onCommit: commit, reset: resetKeys(t(k), c, def.color, k),
         })),
       );
     } else {
@@ -306,7 +330,7 @@ function start(): void {
         group(t('atlas'),
           select(t('size'), String(p.size), SIZES.filter((s) => s <= renderer.maxSize).map((s) => [String(s), `${s} px`] as const), (v) => { p.size = Number(v); commit(); }),
           select(t('aspect'), String(p.aspect), [['1', t('square')], ['2', t('wide')]], (v) => { p.aspect = v === '2' ? 2 : 1; commit(); live(); preview.fit(); }),
-          slider({ label: t('padding'), hint: t('h_padding'), value: p.padding, ...PADDING, unit: 'px', onInput: (v) => { p.padding = v; live(); }, onCommit: commit }),
+          slider({ label: t('padding'), hint: t('h_padding'), value: p.padding, ...PADDING, unit: 'px', onInput: (v) => { p.padding = v; live(); }, onCommit: commit, reset: resetKeys(t('padding'), p, def, 'padding') }),
           select(t('normalFormat'), p.normalFormat, [['directx', 'DirectX'], ['opengl', 'OpenGL']], (v) => { p.normalFormat = v; commit(); preview.refresh(true); }, t('h_normalFormat')),
           h('label', { className: 'row' }, h('span', { className: 'label' }, t('prefix')), prefix)),
         group(t('packedTitle'), ...(['R', 'G', 'B', 'A'] as const).map((ch, i) =>
@@ -326,6 +350,7 @@ function start(): void {
             h('button', { onclick: () => void runGlb(true) }, t('exportGlbSel')))),
       );
     }
+    syncResets();
   }
 
   const progress: Progress = (i, total, file) => { status.textContent = `${t('exporting')} ${file} (${i + 1}/${total})`; };
@@ -403,7 +428,7 @@ function start(): void {
 }
 
 const randomSeed = () => Math.floor(Math.random() * (CARD_PARAMS.seed.max + 1));
-const group = (title: string, ...rows: HTMLElement[]) => h('details', { open: true }, h('summary', {}, title), ...rows);
+const group = (title: string | [string, HTMLElement], ...rows: HTMLElement[]) => h('details', { open: true }, h('summary', {}, ...[title].flat()), ...rows);
 
 try {
   start();

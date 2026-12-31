@@ -133,6 +133,12 @@ export function defaultProject(): Project {
   };
 }
 
+/** Values a card resets to: its own for the cards of a new project (also their copies), general ones for the rest. */
+export function cardDefaults(name: string): Card {
+  const own = name.replace(/( copy)+$/, '');
+  return defaultProject().cards.find((c) => c.name === own) ?? createCard(name);
+}
+
 const clamp = (v: unknown, r: Range): number => {
   if (typeof v !== 'number' || !Number.isFinite(v)) return r.def;
   return Math.min(r.max, Math.max(r.min, v));
