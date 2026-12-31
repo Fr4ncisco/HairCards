@@ -16,7 +16,7 @@
 ## What it does not do
 
 - It does not turn photos into hair, simulate physics or offer an API or command line.
-- Hairstyles cannot be edited strand by strand. The user can move single strips by hand in the 3D view with Edit strips, or add new ones with Draw.
+- Hairstyles cannot be edited strand by strand. The user can move single strips by hand in the 3D view with Edit strips, add new ones with Draw, or fill an area with Surface.
 - GLB files were checked in Blender 5.2. They have not been checked in Unreal Engine yet.
 
 ## How to help a user
@@ -47,7 +47,7 @@ Only `cards` is required, with at least one card. Missing values use the default
 }
 ```
 
-Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "custom" (the default, a head that starts empty), "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `hair.front`, `hair.top`, `hair.sides` and `hair.back` choose the cards of each part of the head: "auto", "dense", "medium", "sparse", "random" or "card:" plus a card name, such as "card:Dense". The female style has no top zone. `hair.shuffle` is the seed for "random". `edits.custom`, `edits.female` and `edits.male` hold strips the user drew or moved by hand in the 3D view; leave them out when you write a design. `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
+Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "custom" (the default, a head that starts empty), "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `hair.front`, `hair.top`, `hair.sides` and `hair.back` choose the cards of each part of the head: "auto", "dense", "medium", "sparse", "random" or "card:" plus a card name, such as "card:Dense". The female style has no top zone. `hair.shuffle` is the seed for "random". `edits` and `surfaces` hold the strips and surfaces the user made by hand in the 3D view for each hairstyle; leave them out when you write a design. `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
 
 ### Card values
 

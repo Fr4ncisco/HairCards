@@ -1,12 +1,13 @@
 import './ui/style.css';
 import {
-  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, HEAD_STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, DRAW_HEIGHT, MAX_EDITS, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, exportStyle, parseProject, sanitizePrefix,
-  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit, type StyleName,
+  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, HEAD_STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, DRAW_HEIGHT, MAX_EDITS, MAX_SURFACES, STRIP_POINTS, SURFACE_PARAMS, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, exportStyle, parseProject, sanitizePrefix,
+  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit, type StyleName, type Surface, type SurfaceParam,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
 import { assemble, baseStrips, cardsByLayer, stripPath, zoneOf, type Piece } from './core/hair';
 import { add, cross, triangleCount, widthFactor, type V3 } from './core/mesh';
-import { FIRST_ADDED, castRay, copyStrip, deleteStrip, extendStroke, findStrip, nextId, saveStroke, startStroke, type Stroke, movePoint, pointRoll, pointWidth, saveStrip, shapePoint, toSkin } from './core/strips';
+import { FIRST_ADDED, castRay, copyStrip, deleteStrip, evenly, extendStroke, findStrip, nextId, saveStroke, startStroke, type Stroke, movePoint, pointRoll, pointWidth, saveStrip, shapePoint, toSkin } from './core/strips';
+import { createSurface, moveSurface, nextSurfaceId, releaseSurface, startHanging, surfaceLines, surfaceOf, surfaceStrips } from './core/surface';
 import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -65,6 +66,12 @@ function start(): void {
   let gizmo: GizmoMode = 'all';
   let influence = 50;
   let drawing = false;
+  /** What the lines drawn on the head make. */
+  let tool: 'strip' | 'surface' = 'strip';
+  /** Line of the roots of a new surface, while the one of the tips is missing. */
+  let roots: Stroke | null = null;
+  let surface: number | null = null;
+  let draggedSurface: Surface | null = null;
   /** Hair the Head button goes back to. */
   let headStyle: StyleName = 'custom';
   const brush = { card: 'zone', width: 4, height: DRAW_HEIGHT.def, mirror: false };
@@ -130,21 +137,44 @@ function start(): void {
     const { style } = store.project.hair;
     return editing && strip !== null && assets && style !== 'cards' ? findStrip(store.project, assets.styles, style, strip) : null;
   };
-  const pickStrip = (id: number | null) => { strip = id; point = null; drawPanel(); meshLive(); };
+  const currentSurface = () => {
+    const { style } = store.project.hair;
+    return editing && surface !== null && style !== 'cards' ? store.project.surfaces[style].find((s) => s.id === surface) ?? null : null;
+  };
+  const saveSurface = (s: Surface) => {
+    const { style } = store.project.hair;
+    if (style === 'cards') return;
+    const list = store.project.surfaces[style];
+    const i = list.findIndex((x) => x.id === s.id);
+    if (i < 0) list.push(s);
+    else list[i] = s;
+  };
+  /** Takes a surface out of the hairstyle. */
+  const dropSurface = (id: number) => {
+    const { style } = store.project.hair;
+    if (style !== 'cards') store.project.surfaces[style] = store.project.surfaces[style].filter((s) => s.id !== id);
+  };
+  const deselect = () => { strip = point = surface = null; };
+  const pickStrip = (id: number | null) => { deselect(); if (id !== null) { surface = surfaceOf(id); strip = surface === null ? id : null; } drawPanel(); meshLive(); };
   const pickPoint = (i: number | null) => { point = i; drawPanel(); meshLive(); };
   const setGizmo = (mode: GizmoMode) => { gizmo = mode; drawPanel(); meshLive(); };
   const setEditing = (on: boolean) => {
     editing = on;
     drawing = false;
-    strip = point = null;
+    roots = null;
+    deselect();
     if (on) { onlySelected = false; tab = 'mesh'; }
     drawChrome();
     drawPanel();
     meshLive();
   };
-  const setDrawing = (on: boolean) => {
+  const setDrawing = (on: boolean, next = tool) => {
     if (on && !editing) setEditing(true);
     drawing = on;
+    if (on) surface = null;
+    if (on && next === 'surface') deselect();
+    tool = next;
+    roots = null;
     point = null;
     drawChrome();
     drawPanel();
@@ -153,7 +183,9 @@ function start(): void {
   const drawLine = (step: 'start' | 'move' | 'end', sight: Parameters<typeof startStroke>[0]): boolean => {
     const { style } = store.project.hair;
     if (!assets || style === 'cards') return false;
+    if (tool === 'surface') return drawSurface(style, step, sight, assets.skull);
     if (step === 'start') {
+      surface = null;
       const room = MAX_EDITS - store.project.edits[style].length;
       if (room < (brush.mirror ? 2 : 1)) { status.textContent = t('tooManyStrips'); return false; }
       const line = startStroke(sight, brush.height, assets.skull);
@@ -172,8 +204,53 @@ function start(): void {
     meshLive();
     return true;
   };
+  /** First the line of the roots, then the one of the tips. The surface shows while the second one is drawn. */
+  const drawSurface = (style: StyleName, step: 'start' | 'move' | 'end', sight: Parameters<typeof startStroke>[0], skull: HairAssets['skull']): boolean => {
+    if (step === 'start') {
+      if (store.project.surfaces[style].length >= MAX_SURFACES) { status.textContent = t('tooManySurfaces'); return false; }
+      // hair may end in the air, so the second line starts anywhere
+      const line = startStroke(sight, DRAW_HEIGHT.def, skull) ?? (roots && startHanging(sight, roots.path[roots.path.length >> 1]));
+      stroke = line && { ...line, id: nextSurfaceId(store.project, style) };
+      return !!stroke;
+    }
+    if (!stroke) return false;
+    extendStroke(stroke, sight, DRAW_HEIGHT.def, skull);
+    const make = () => {
+      if (!stroke || !roots) return null;
+      dropSurface(stroke.id);
+      const made = createSurface(stroke.id, roots, stroke, skull);
+      if (made) saveSurface({ ...made, ...(store.project.hair.length === 100 ? {} : { drawn: store.project.hair.length }) });
+      surface = made && made.id;
+      return made;
+    };
+    if (step === 'end') {
+      const made = make();
+      if (!roots) roots = evenly(stroke.path, 2) && { path: stroke.path, hanging: false };
+      stroke = null;
+      if (made) { roots = null; drawing = false; commit(); }
+      drawPanel();
+      meshLive();
+    } else if (!waiting) {
+      // several steps arrive in one frame, and the surface is only needed once
+      waiting = true;
+      requestAnimationFrame(() => { waiting = false; if (stroke) { make(); meshLive(); } });
+    }
+    return true;
+  };
+  let waiting = false;
   const dragPoint = (i: number, change: PointChange, done: boolean) => {
     const { style } = store.project.hair;
+    if (currentSurface()) {
+      draggedSurface ??= currentSurface()!;
+      point = i;
+      if (change.kind === 'move' && assets) saveSurface(moveSurface(draggedSurface, i, toSkin(add(draggedSurface.points[i] as V3, change.move, 1), change.eye, assets.skull), influence, assets.skull));
+      meshLive();
+      if (!done) return;
+      draggedSurface = null;
+      commit();
+      drawPanel();
+      return;
+    }
     dragged ??= currentStrip();
     if (!dragged || !assets || style === 'cards') return;
     point = i;
@@ -189,6 +266,7 @@ function start(): void {
   };
   const removeStrip = () => {
     const { style } = store.project.hair;
+    if (currentSurface()) { dropSurface(surface!); deselect(); changed(); return; }
     if (!currentStrip() || !assets || style === 'cards') return;
     deleteStrip(store.project, assets.styles, style, strip!);
     strip = point = null;
@@ -197,10 +275,19 @@ function start(): void {
   /** Points and line of the selected strip, where the hair is drawn. */
   const stripView = (pieces: Piece[]): StripView | null => {
     if (!editing) return null;
+    const grid = currentSurface();
+    if (grid) {
+      const points = grid.points as V3[];
+      return {
+        strip: null, drawing, row: STRIP_POINTS, handles: drawing ? [] : points, lines: surfaceLines(grid),
+        gizmo: point === null || drawing ? null : { point, centre: points[point], axis: [0, 1, 0], side: [1, 0, 0], half: 1, mode: 'move' },
+      };
+    }
+    if (drawing && tool === 'surface') return { strip: null, drawing, row: 1, handles: [], lines: [roots, stroke].flatMap((l) => (l && l.path.length > 1 ? [l.path] : [])), gizmo: null };
     const s = currentStrip();
     const card = store.project.cards[pieces.find((x) => x.strip === strip)?.index ?? -1];
     // between lines the last strip is not marked, or it would cover the head when the view turns
-    if (!s || !card || (drawing && !stroke)) return { strip: null, handles: [], curve: [], gizmo: null, drawing };
+    if (!s || !card || (drawing && !stroke)) return { strip: null, handles: [], row: 1, lines: [], gizmo: null, drawing };
     const last = s.points.length - 1;
     const path = stripPath(s, card, store.project, assets!.skull);
     const at = (u: number) => path.frameAt(path.timeOf(u)).centre.map((v) => v * 100) as V3;
@@ -211,7 +298,7 @@ function start(): void {
       g = { point, centre: at(point), axis: cross(side, face), side, half, mode: gizmo };
     }
     // while drawing, the points of the last strip would be in the way of the next one
-    return { strip, drawing, handles: drawing ? [] : s.points.map((_, i) => at(i)), curve: Array.from({ length: last * 8 + 1 }, (_, k) => at(k / 8)), gizmo: g };
+    return { strip, drawing, handles: drawing ? [] : s.points.map((_, i) => at(i)), row: STRIP_POINTS, lines: [Array.from({ length: last * 8 + 1 }, (_, k) => at(k / 8))], gizmo: g };
   };
 
   const live = () => { syncResets(); preview.invalidate(); };
@@ -241,7 +328,8 @@ function start(): void {
   async function setStyle(style: 'cards' | StyleName): Promise<void> {
     store.project.hair.style = style;
     if (!await needAssets()) store.project.hair.style = 'cards';
-    strip = point = null;
+    deselect();
+    roots = null;
     if (store.project.hair.style === 'cards') editing = false;
     tab = 'mesh';
     commit();
@@ -255,7 +343,7 @@ function start(): void {
       status.textContent = `${t('loading3d')}…`;
       try {
         const { View3D } = await import('./ui/view3d');
-        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'), { onDraw: drawLine, canDraw: (sight) => !!assets && !!castRay(sight, brush.height, assets.skull), onStrip: pickStrip, onPoint: pickPoint, onDrag: dragPoint });
+        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'), { onDraw: drawLine, canDraw: (sight) => (tool === 'surface' && !!roots) || !!assets && !!castRay(sight, brush.height, assets.skull), onStrip: pickStrip, onPoint: pickPoint, onDrag: dragPoint });
         view3d.setBackground(preview.back);
         stage.append(view3d.el);
         status.textContent = '';
@@ -378,8 +466,10 @@ function start(): void {
       }, t(s))), ...(!onHead ? [] : [h('button', {
         className: 'edit', title: t('h_editStrips'), 'aria-pressed': String(editing), onclick: () => setEditing(!editing),
       }, t('editStrips')), h('button', {
-        title: `${t('h_draw')} (D)`, 'aria-pressed': String(editing && drawing), onclick: () => setDrawing(!(editing && drawing)),
-      }, t('draw'))]), h('button', {
+        title: `${t('h_draw')} (D)`, 'aria-pressed': String(editing && drawing && tool === 'strip'), onclick: () => setDrawing(!(editing && drawing && tool === 'strip'), 'strip'),
+      }, t('draw')), h('button', {
+        title: `${t('h_surface')} (F)`, 'aria-pressed': String(editing && drawing && tool === 'surface'), onclick: () => setDrawing(!(editing && drawing && tool === 'surface'), 'surface'),
+      }, t('surface'))]), h('button', {
         className: 'end', 'aria-pressed': String(onlySelected),
         onclick: () => { onlySelected = !onlySelected; if (onlySelected) editing = false; drawChrome(); drawPanel(); meshLive(); view3d?.fit(); },
       }, t('onlySelected')));
@@ -407,6 +497,31 @@ function start(): void {
       slider({ label: t('drawHeight'), hint: t('h_drawHeight'), value: brush.height, ...DRAW_HEIGHT, unit: 'cm', onInput: (v) => { brush.height = v; }, onCommit: () => {} }),
       h('label', { className: 'check', title: t('h_mirror') }, mirror, t('mirror')),
       h('p', { className: 'note' }, t('drawNote')))];
+    const grid = currentSurface();
+    const patch = (part: Partial<Surface>) => { const now = currentSurface(); if (now) saveSurface({ ...now, ...part }); };
+    const surfaceRow = (k: SurfaceParam, label: TextKey, unit = '', hint?: TextKey) => slider({
+      label: t(label), value: grid![k], ...SURFACE_PARAMS[k], unit, hint: hint && t(hint), onInput: (v) => { patch({ [k]: v }); meshLive(); }, onCommit: commit,
+    });
+    const surfaceRows = () => {
+      const both = h('input', { type: 'checkbox', checked: grid!.mirror });
+      both.addEventListener('change', () => { patch({ mirror: both.checked }); changed(); });
+      return [group(t('surface'),
+        select<string>(t('stripCard'), names.some(([v]) => v === grid!.card) ? grid!.card : 'zone', [['zone', t('stripZone')], ...names], (card) => { patch({ card }); changed(); }, t('h_stripCard')),
+        surfaceRow('count', 'strips'), surfaceRow('width', 'stripWidth', 'cm'), surfaceRow('layers', 'layers'), surfaceRow('gap', 'layerGap', 'cm'), surfaceRow('height', 'drawHeight', 'cm', 'h_drawHeight'),
+        surfaceRow('spacing', 'spacing', '%'), surfaceRow('lengthVar', 'lengthVar', '%'),
+        h('label', { className: 'check', title: t('h_mirrorSurface') }, both, t('mirror')),
+        slider({ label: t('influence'), hint: t('h_influence'), value: influence, min: 0, max: 100, step: 1, unit: '%', onInput: (v) => { influence = v; }, onCommit: () => {} }),
+        h('div', { className: 'strip' },
+          h('button', { title: t('h_shuffleSurface'), onclick: () => { patch({ seed: randomSeed() }); changed(); } }, t('shuffle')),
+          h('button', { onclick: removeStrip }, t('remove'))),
+        h('button', { className: 'wide', title: t('h_release'), onclick: () => {
+          if (!releaseSurface(p, style, grid!.id, assets!.skull)) { status.textContent = t('tooManyStrips'); return; }
+          deselect();
+          changed();
+        } }, t('release')),
+        h('p', { className: 'note' }, t('surfaceNote')))];
+    };
+    const surfaceSteps = () => [group(t('surface'), h('p', { className: 'note' }, t(roots ? 'tipsNote' : 'rootsNote')))];
     const rows = s ? [
       select<string>(t('stripCard'), names.some(([v]) => v === s.card) ? s.card : 'zone', [['zone', t('stripZone')], ...names], (card) => { update({ card }); changed(); }, t('h_stripCard')),
       slider({ label: t('stripWidth'), value: s.width, ...STRIP_WIDTH, unit: 'cm', onInput: (width) => { update({ width }); meshLive(); }, onCommit: commit }),
@@ -439,10 +554,10 @@ function start(): void {
       pointRow(point, 'roll', 'pointRoll', POINT_ROLL, '°'),
       h('p', { className: 'note' }, t('pointNote')))] : [];
     const count = h('p', { className: 'note' });
-    const resetAll = h('button', { className: 'wide', title: t(style === 'custom' ? 'h_clearHair' : 'h_resetStyle'), onclick: () => { p.edits[style] = []; strip = point = null; changed(); } }, t(style === 'custom' ? 'clearHair' : 'resetStyle'));
-    syncPanel = () => { count.textContent = `${t('strips')}: ${(assets ? baseStrips(assets.styles, style).length : 0) + p.edits[style].reduce((n, e) => n + (e.id >= FIRST_ADDED ? 1 : e.gone ? -1 : 0), 0)}`; resetAll.disabled = !p.edits[style].length; };
+    const resetAll = h('button', { className: 'wide', title: t(style === 'custom' ? 'h_clearHair' : 'h_resetStyle'), onclick: () => { p.edits[style] = []; p.surfaces[style] = []; deselect(); changed(); } }, t(style === 'custom' ? 'clearHair' : 'resetStyle'));
+    syncPanel = () => { count.textContent = `${t('strips')}: ${(assets ? baseStrips(assets.styles, style).length : 0) + p.edits[style].reduce((n, e) => n + (e.id >= FIRST_ADDED ? 1 : e.gone ? -1 : 0), 0)}${p.surfaces[style].length ? ` · ${t('surfaces')}: ${p.surfaces[style].length}` : ''}`; resetAll.disabled = !p.edits[style].length && !p.surfaces[style].length; };
     const original = s && strip! < FIRST_ADDED;
-    panel.replaceChildren(...(drawing ? drawRows() : [
+    panel.replaceChildren(...(drawing ? (tool === 'surface' ? surfaceSteps() : drawRows()) : grid ? surfaceRows() : [
       group(original ? [t('g_strip'), resetButton(t('g_strip'), () => !p.edits[style].some((e) => e.id === strip), () => { p.edits[style] = p.edits[style].filter((e) => e.id !== strip); })] : t('g_strip'), ...rows),
       ...pointGroup]),
       group(t(`s_${style}`), count, resetAll));
@@ -494,11 +609,11 @@ function start(): void {
         name.value = card.name;
         // zones and strips point to cards by name
         if (!p.cards.some((c) => c.name === old)) for (const z of ZONES) if (hair[z] === CARD_CHOICE + old) hair[z] = CARD_CHOICE + card.name;
-        if (!p.cards.some((c) => c.name === old)) for (const e of Object.values(p.edits).flat()) if (e.card === CARD_CHOICE + old) e.card = CARD_CHOICE + card.name;
+        if (!p.cards.some((c) => c.name === old)) for (const e of [...Object.values(p.edits), ...Object.values(p.surfaces)].flat()) if (e.card === CARD_CHOICE + old) e.card = CARD_CHOICE + card.name;
         commit();
         preview.refresh();
       });
-      const strips = hair.style === 'cards' || !assets ? [] : [...baseStrips(assets.styles, hair.style), ...p.edits[hair.style].filter((e) => e.id >= FIRST_ADDED)];
+      const strips = hair.style === 'cards' || !assets ? [] : [...baseStrips(assets.styles, hair.style), ...p.edits[hair.style].filter((e) => e.id >= FIRST_ADDED), ...p.surfaces[hair.style].flatMap((x) => surfaceStrips(x, assets!.skull))];
       const used = ZONES.filter((z) => strips.some((s) => zoneOf(s) === z));
       const zones = () => {
         const sizes = cardsByLayer(p.cards).map((l) => l.length);
@@ -623,11 +738,16 @@ function start(): void {
   );
 
   window.addEventListener('keydown', (e) => {
+    const letter = e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).matches('input, select') ? '' : e.key.toUpperCase();
+    if ((letter === 'D' || letter === 'F') && in3d && store.project.hair.style !== 'cards') {
+      const next = letter === 'D' ? 'strip' : 'surface';
+      setDrawing(!(editing && drawing && tool === next), next);
+      return;
+    }
     if (editing && !(e.target as HTMLElement).matches('input, select')) {
-      if (e.key === 'Escape' && drawing) { setDrawing(false); return; }
-      if (e.key.toUpperCase() === 'D' && !e.ctrlKey && !e.metaKey && !e.altKey) { setDrawing(!drawing); return; }
-      if (e.key === 'Escape') { if (strip === null) setEditing(false); else if (point !== null) pickPoint(null); else pickStrip(null); return; }
-      const mode = !e.ctrlKey && !e.metaKey && !e.altKey && point !== null && GIZMO_BUTTONS.find(([, , key]) => key === e.key.toUpperCase());
+      if (e.key === 'Escape' && drawing) { if (roots) { roots = null; drawPanel(); meshLive(); } else setDrawing(false); return; }
+      if (e.key === 'Escape') { if (strip === null && !currentSurface()) setEditing(false); else if (point !== null) pickPoint(null); else pickStrip(null); return; }
+      const mode = !e.ctrlKey && !e.metaKey && !e.altKey && point !== null && strip !== null && GIZMO_BUTTONS.find(([, , key]) => key === e.key.toUpperCase());
       if (mode) { setGizmo(gizmo === mode[0] ? 'all' : mode[0]); return; }
       if (e.key === 'Delete') { removeStrip(); return; }
     }

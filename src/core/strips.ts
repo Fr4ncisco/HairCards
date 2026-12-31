@@ -6,7 +6,7 @@ import type { Skull } from './skull';
 /** Strips added by hand get ids from here on. Smaller ids are positions in the original hairstyle. */
 export const FIRST_ADDED = 1000;
 const GAP = 0.08;
-const round = (v: number) => Math.round(v * 1000) / 1000 + 0; // never -0, which a saved design would lose
+export const round = (v: number) => Math.round(v * 1000) / 1000 + 0; // never -0, which a saved design would lose
 
 /** The strip as it is now, or null when it does not exist or was deleted. */
 export function findStrip(project: Project, styles: Hairstyles, style: StyleName, id: number): StripEdit | null {
@@ -35,7 +35,7 @@ export function deleteStrip(project: Project, styles: Hairstyles, style: StyleNa
 export const nextId = (project: Project, style: StyleName) => Math.max(FIRST_ADDED - 1, ...project.edits[style].map((e) => e.id)) + 1;
 
 /** Direction the hair faces at a point. */
-function facing(q: V3, skull: Skull): V3 {
+export function facing(q: V3, skull: Skull): V3 {
   const skin = skull.normal(q);
   // hanging hair faces away from the head instead of following the neck
   const away = unit([q[0], 0, q[2] + 1.5]);
@@ -44,7 +44,7 @@ function facing(q: V3, skull: Skull): V3 {
 }
 
 /** Moves a point along the skin's direction until it is `height` away from it. */
-function toHeight(p: V3, height: number, skull: Skull): V3 {
+export function toHeight(p: V3, height: number, skull: Skull): V3 {
   for (let i = 0; i < 12; i++) p = add(p, skull.normal(p), height - skull.distance(p));
   return p;
 }
@@ -53,7 +53,7 @@ function toHeight(p: V3, height: number, skull: Skull): V3 {
  * Pushes a curve out of the head. Null when it cannot, for example when it goes from one side to the other.
  * The point `held` by the user gives way less than the others.
  */
-function pushOut(points: V3[], skull: Skull, held: number): V3[] | null {
+export function pushOut(points: V3[], skull: Skull, held: number): V3[] | null {
   const p = points.map((q) => (skull.distance(q) < GAP ? toHeight(q, GAP, skull) : q));
   const last = p.length - 1;
   for (let pass = 0; pass < 40; pass++) {
@@ -113,8 +113,8 @@ export function movePoint(strip: StripEdit, index: number, target: V3, influence
   return { ...strip, ...settle(from, points, strip.normals as V3[], skull, index) };
 }
 
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const apart = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+export const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const apart = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 /** A line from the camera through the pointer. `look` is the direction of the camera. In centimetres. */
 export interface Sight { eye: V3; way: V3; look: V3 }
@@ -152,21 +152,27 @@ export function extendStroke(stroke: Stroke, sight: Sight, height: number, skull
   if (apart(next, last) > 0.15) stroke.path.push(next);
 }
 
-/** Strip along a drawn line, or null when the line is too short or cannot stay out of the head. */
-export function strokeStrip(id: number, { path }: Stroke, options: { width: number; height: number; card: string }, skull: Skull): StripEdit | null {
+/** Smooths a line and gives `count` points of it at even distances, or null when it is too short. */
+export function evenly(path: V3[], count: number, passes = 3): V3[] | null {
   let line = path;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     line = line.map((p, i) => (i && i < line.length - 1 ? add(add([p[0] / 2, p[1] / 2, p[2] / 2], line[i - 1], 0.25), line[i + 1], 0.25) : p));
   }
   const sums = [0];
   for (let i = 1; i < line.length; i++) sums.push(sums[i - 1] + apart(line[i], line[i - 1]));
   const total = sums[sums.length - 1];
   if (total < 1.5) return null;
-  const at = (s: number): V3 => {
+  return Array.from({ length: count }, (_, k) => {
+    const s = (total * k) / (count - 1) - 1e-6;
     const i = Math.max(1, sums.findIndex((v) => v >= s));
     return add(line[i - 1], add(line[i], line[i - 1], -1), (s - sums[i - 1]) / (sums[i] - sums[i - 1] || 1));
-  };
-  const raw = Array.from({ length: STRIP_POINTS }, (_, i) => at((total * i) / (STRIP_POINTS - 1) - 1e-6));
+  });
+}
+
+/** Strip along a drawn line, or null when the line is too short or cannot stay out of the head. */
+export function strokeStrip(id: number, { path }: Stroke, options: { width: number; height: number; card: string }, skull: Skull): StripEdit | null {
+  const raw = evenly(path, STRIP_POINTS);
+  if (!raw) return null;
   raw[0] = toHeight(raw[0], Math.min(options.height, 0.2), skull); // hair grows from the skin
   let points: V3[] | null = null;
   for (let out = 0; out < 4 && !points; out++) points = pushOut(raw.map((p) => (skull.distance(p) < out * 0.6 ? toHeight(p, out * 0.6, skull) : p)), skull, -1);
@@ -200,7 +206,7 @@ export function saveStroke(project: Project, style: StyleName, id: number, strok
 }
 
 /** Part of a change that reaches a point `d` places away. */
-const reachOf = (d: number, influence: number) => {
+export const reachOf = (d: number, influence: number) => {
   const reach = (influence / 100) * 2.5;
   return d === 0 ? 1 : reach < 0.05 ? 0 : Math.exp(-(d * d) / (2 * reach * reach));
 };

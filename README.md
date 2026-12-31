@@ -12,7 +12,7 @@ Make hair for your game characters without leaving the browser. HairCards genera
 ## Quick start
 
 1. Pick a card on the left and move the sliders on the right. Select several to edit them together.
-2. Press **3D** for an empty head. Add hair with **Draw**, or choose **Female** or **Male** from the list.
+2. Press **3D** for an empty head. Fill an area with **Surface**, add single strips with **Draw**, or choose **Female** or **Male** from the list.
 3. Press **Export ZIP** for the textures, or **Export > Export all** for the GLB.
 
 GLB files were checked in Blender 5.2. Unreal Engine has not been tested yet.
@@ -54,7 +54,7 @@ Values extend past the strand edges (except in `Alpha` and `Depth`) to avoid dar
 
 The 3D view turns every card into a mesh with bend, twist and crossed planes. The GLB holds one object per card, in metres, with the pivot at the root and one shared material. Its normal map is always OpenGL, as glTF requires, whatever the format chosen for the ZIP.
 
-The view can also show two hairstyles on a mannequin head. The densest cards of the atlas go next to the skin and the sparsest on top, or you choose the cards for the front, top, sides and back. The wave, twist, tip and cross curve of each card also apply there. **Add special card** has cards for bangs, neck hair, loose or crossed strands and soft roots; they only appear in the zones and strips where you choose them. **Edit strips** lets you click a strip and drag its points, twist or widen it at any point, change its width or card, copy it, mirror it or delete it. **Draw** adds strips by dragging over the head. On the head, the GLB holds the hair as one object, plus the head if it is visible.
+The view can also show two hairstyles on a mannequin head. The densest cards of the atlas go next to the skin and the sparsest on top, or you choose the cards for the front, top, sides and back. The wave, twist, tip and cross curve of each card also apply there. **Add special card** has cards for bangs, neck hair, loose or crossed strands and soft roots; they only appear in the zones and strips where you choose them. **Edit strips** lets you click a strip and drag its points, twist or widen it at any point, change its width or card, copy it, mirror it or delete it. **Draw** adds strips by dragging over the head. **Surface** fills an area: draw a line where the hair grows and another where it ends, then move the points of the grid between them and set the number of strips, layers and randomness. All of them can be mixed in one hairstyle. On the head, the GLB holds the hair as one object, plus the head if it is visible.
 
 ## Code
 

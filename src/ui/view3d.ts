@@ -9,13 +9,13 @@ import { h } from './dom';
 import { Gizmo, RING, type GizmoPart, type GizmoState } from './gizmo';
 
 export type Shading = 'material' | 'wire' | 'uv';
-/** Editing in a hairstyle. `handles` are the points of the selected strip and `curve` a finer line through them, in centimetres. */
-export interface StripView { strip: number | null; handles: V3[]; curve: V3[]; gizmo: GizmoState | null; /** Dragging over the head draws a strip. */ drawing: boolean }
+/** Editing in a hairstyle. `handles` are the points of the selected strip or surface and `lines` finer lines through them, in centimetres. Every `row` handles there is a root. */
+export interface StripView { strip: number | null; handles: V3[]; row: number; lines: V3[][]; gizmo: GizmoState | null; /** Dragging over the head draws. */ drawing: boolean }
 /** Change of a point since its drag started. Movement in centimetres, with the position of the camera. */
 export type PointChange = { kind: 'move'; move: V3; eye: V3 } | { kind: 'roll'; degrees: number } | { kind: 'width'; factor: number };
 export interface StripEvents {
   onStrip(id: number | null): void;
-  /** The pointer is over the head, where a line can start. */
+  /** A line can start under the pointer. */
   canDraw(sight: Sight): boolean;
   /** A line is being drawn. The first `start` may refuse it by giving false. */
   onDraw(step: 'start' | 'move' | 'end', sight: Sight): boolean;
@@ -214,6 +214,7 @@ export class View3D {
     let drag: { point: number; read: (e: PointerEvent) => PointChange | null; pointer: number; last: PointChange | null } | null = null;
     canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || drag || line !== null) return;
+      if (this.edit?.drawing && e.altKey) return; // turns the view
       if (this.edit?.drawing) {
         if (!this.events.onDraw('start', this.sight(e))) return;
         e.stopImmediatePropagation();
@@ -285,12 +286,14 @@ export class View3D {
     for (const o of this.handles.children) if (o instanceof THREE.Line) o.geometry.dispose();
     this.handles.clear();
     this.gizmo.set(edit?.gizmo ?? null);
-    if (!edit?.curve.length) return;
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(edit.curve.map((p) => new THREE.Vector3(...p).multiplyScalar(0.01))), this.lineMaterial);
-    line.renderOrder = 10;
-    this.handles.add(line);
+    if (!edit) return;
+    for (const points of edit.lines) {
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new THREE.Vector3(...p).multiplyScalar(0.01))), this.lineMaterial);
+      line.renderOrder = 10;
+      this.handles.add(line);
+    }
     edit.handles.forEach((p, i) => {
-      const dot = new THREE.Mesh(this.dot, i ? this.dotMaterial : this.rootMaterial);
+      const dot = new THREE.Mesh(this.dot, i % edit.row ? this.dotMaterial : this.rootMaterial);
       dot.position.set(...p).multiplyScalar(0.01);
       dot.renderOrder = 11;
       this.handles.add(dot);
@@ -356,7 +359,7 @@ export class View3D {
         wire.userData.strip = strip;
         this.group.add(wire);
       }
-      if (edit && edit.strip === strip) {
+      if (edit && edit.strip !== null && edit.strip === strip) {
         const ghost = new THREE.Mesh(g, this.ghostMaterial);
         ghost.renderOrder = 9;
         this.bars.add(new THREE.Mesh(g, this.pickedMaterial), ghost);
