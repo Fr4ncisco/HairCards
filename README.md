@@ -15,6 +15,8 @@ Make hair for your game characters without leaving the browser. HairCards genera
 2. Press **3D** for an empty head. Fill an area with **Surface**, add single strips with **Draw**, or choose **Female** or **Male** from the list.
 3. Press **Export ZIP** for the textures, or **Export > Export all** for the GLB.
 
+Already have hair? **Import hair** gives it your cards. See [Hair made elsewhere](#hair-made-elsewhere).
+
 GLB files were checked in Blender 5.2. Unreal Engine has not been tested yet.
 
 **Using an AI assistant?** Give it [llms.txt](https://fr4ncisco.github.io/HairCards/llms.txt). It explains the tool and the design format, so it can write a design that you load with **Open**.
@@ -56,11 +58,28 @@ The 3D view turns every card into a mesh with bend, twist and crossed planes. Th
 
 The view can also show two hairstyles on a mannequin head. The densest cards of the atlas go next to the skin and the sparsest on top, or you choose the cards for the front, top, sides and back. The wave, twist, tip and cross curve of each card also apply there. **Add special card** has cards for bangs, neck hair, loose or crossed strands and soft roots; they only appear in the zones and strips where you choose them. **Edit strips** lets you click a strip and drag its points, twist or widen it at any point, change its width or card, copy it, mirror it or delete it. **Draw** adds strips by dragging over the head. **Surface** fills an area: draw a line where the hair grows and another where it ends, then move the points of the grid between them and set the number of strips, layers and randomness. All of them can be mixed in one hairstyle. On the head, the GLB holds the hair as one object, plus the head if it is visible.
 
+## Hair made elsewhere
+
+HairCards can put your textures on hair cards that you made or downloaded. It finds each card from the UVs of the mesh, works out where the root is, and makes new UVs. The shape does not change. Click a piece to choose its card, swap root and tip, mirror it or show only part of the card.
+
+**With the Blender add-on** (Blender 4.2 or newer; tested in 5.2). Your mesh keeps its quads, weights, rig and old UVs.
+
+1. In the page, open **Export** and press **Download the add-on**. In Blender, use **Edit > Preferences > Get Extensions > Install from Disk**.
+2. Select the hair and press **Send to HairCards** in the **HairCards** tab of the sidebar (N).
+3. Adjust it in the page and press **Send to Blender**. The hair gets a new UV map and material. **Restore Original** puts the old ones back.
+
+The add-on talks to the page only inside your computer. The browser may ask for permission to do so; Safari does not allow it.
+
+**With a GLB**, press **Import hair** and export it again as GLB. Quads become triangles, and the rig and weights are not kept.
+
+It works best with cards that have their own place in the UVs. Without useful UVs, only loose parts can be told apart. The imported mesh stays in your browser and is not saved in the design file, so check that the license of the hair lets you use it.
+
 ## Code
 
 - `src/core`: strands, atlas layout and project format. No DOM.
 - `src/render`: WebGL2 renderer and shaders.
 - `src/export`: PNG encoder and ZIP.
+- `blender`: add-on that connects Blender with the page.
 - `src/ui`: interface. All text is in `src/ui/i18n.ts`.
 - `tools`: Blender scripts that generate the head (`build_head.py`), its distance grid (`build_skull.py`) and the hairstyle curves (`build_hair.py`) in `src/assets`. They read the GNM head (`gnm_head.npz` of [gnm-v4](https://huggingface.co/google/gnm-v4)). Only needed to change them.
 

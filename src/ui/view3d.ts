@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { HeadMesh, Piece } from '../core/hair';
 import type { V3 } from '../core/mesh';
-import type { Project } from '../core/project';
+import { onHead, type Project } from '../core/project';
 import type { Sight } from '../core/strips';
 import { ALPHA_CUTOFF } from '../export/glb';
 import { h } from './dom';
@@ -13,7 +13,10 @@ export type Shading = 'material' | 'wire' | 'uv';
 export interface StripView { strip: number | null; handles: V3[]; row: number; lines: V3[][]; gizmo: GizmoState | null; /** Dragging over the head draws. */ drawing: boolean }
 /** Change of a point since its drag started. Movement in centimetres, with the position of the camera. */
 export type PointChange = { kind: 'move'; move: V3; eye: V3 } | { kind: 'roll'; degrees: number } | { kind: 'width'; factor: number };
+/** Imported hair: where its middle is and how large it is, in metres, and its selected pieces. */
+export interface ImportView { centre: V3; size: number; picked: Set<number> }
 export interface StripEvents {
+  onPiece(id: number | null, toggle: boolean): void;
   onStrip(id: number | null): void;
   /** A line can start under the pointer. */
   canDraw(sight: Sight): boolean;
@@ -49,6 +52,7 @@ export class View3D {
   private barMaterial = new THREE.MeshBasicMaterial({ color: 0xd58a55 });
   private shading: Shading = 'material';
   private edit: StripView | null = null;
+  private own: ImportView | null = null;
   private handles = new THREE.Group();
   private gizmo = new Gizmo();
   private dot = new THREE.SphereGeometry(1, 16, 12);
@@ -99,7 +103,8 @@ export class View3D {
       const ray = this.rayAt(e);
       const hit = ray.intersectObjects([...this.group.children, ...(this.head.visible ? this.head.children : [])], false)[0];
       if (this.edit?.drawing) return;
-      if (this.edit) this.events.onStrip((hit?.object.userData.strip as number | undefined) ?? null);
+      if (this.own) this.events.onPiece((hit?.object.userData.strip as number | undefined) ?? null, e.ctrlKey || e.metaKey || e.shiftKey);
+      else if (this.edit) this.events.onStrip((hit?.object.userData.strip as number | undefined) ?? null);
       else if (hit?.object.userData.index !== undefined) this.onPick(hit.object.userData.index as number, e.ctrlKey || e.metaKey || e.shiftKey);
     });
   }
@@ -320,13 +325,20 @@ export class View3D {
     this.schedule();
   }
 
-  setPieces(project: Project, pieces: Piece[], selection: Set<number>, head: HeadMesh | null, edit: StripView | null = null): void {
+  setPieces(project: Project, pieces: Piece[], selection: Set<number>, head: HeadMesh | null, edit: StripView | null = null, own: ImportView | null = null): void {
     const styled = project.hair.style !== 'cards';
     for (const o of this.group.children) (o as THREE.Mesh).geometry.dispose();
     for (const o of this.bars.children) (o as THREE.Mesh).geometry.dispose();
     this.group.clear();
     this.bars.clear();
     this.setEdit(edit);
+    // imported hair may have any size and place, so it is brought to the middle
+    this.own = own;
+    const scale = own ? 0.3 / own.size : 1;
+    for (const g of [this.group, this.bars]) {
+      g.scale.setScalar(scale);
+      g.position.set(...(own?.centre ?? [0, 0, 0])).multiplyScalar(-scale);
+    }
     const mask = project.mesh.alpha === 'mask';
     if (this.material.transparent === mask) {
       this.material.transparent = !mask;
@@ -336,7 +348,7 @@ export class View3D {
     this.material.depthWrite = mask;
 
     if (head && !this.head.children.length) this.addHead(head);
-    this.head.visible = styled && project.hair.showHead;
+    this.head.visible = onHead(project.hair.style) && project.hair.showHead;
     this.scalpMaterial.color.set(project.color.root);
     this.sun.castShadow = styled;
     pieces.forEach(({ index, strip, mesh: m, x }) => {
@@ -359,7 +371,7 @@ export class View3D {
         wire.userData.strip = strip;
         this.group.add(wire);
       }
-      if (edit && edit.strip !== null && edit.strip === strip) {
+      if (strip !== undefined && (own ? own.picked.has(strip) : edit?.strip === strip)) {
         const ghost = new THREE.Mesh(g, this.ghostMaterial);
         ghost.renderOrder = 9;
         this.bars.add(new THREE.Mesh(g, this.pickedMaterial), ghost);
@@ -371,6 +383,7 @@ export class View3D {
         this.bars.add(bar);
       }
     });
+    this.group.updateMatrixWorld(true); // a click may come before the next frame
     if (!this.framed) this.fit();
     this.schedule();
   }

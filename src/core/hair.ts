@@ -1,6 +1,6 @@
 import type { CardRect } from './layout';
 import { add, buildMesh, cross, rowOffsets, sweep, unit, widthFactor, type CardMesh, type Frame, type V3 } from './mesh';
-import { CARD_CHOICE, type Card, type Project, type StripEdit, type StyleName, type Zone } from './project';
+import { CARD_CHOICE, onHead, type Card, type Project, type StripEdit, type StyleName, type Zone } from './project';
 import { createRng, subSeed } from './rng';
 import type { Skull } from './skull';
 import { surfaceStrips } from './surface';
@@ -210,7 +210,7 @@ export function assignCards(project: Project, strips: Strip[]): number[] {
 /** Meshes for the current style: loose cards in a row, or the strips of a hairstyle. With `skull`, changed strips keep out of the head. */
 export function assemble(project: Project, rects: CardRect[], styles: Hairstyles | null, only?: Set<number>, skull: Skull | null = null): Piece[] {
   const { style } = project.hair;
-  if (style === 'cards' || !styles) {
+  if (!onHead(style) || !styles) {
     const ids = project.cards.map((_, i) => i).filter((i) => !only || only.has(i));
     const meshes = ids.map((i) => buildMesh(project.cards[i], rects[i], project));
     const xs = rowOffsets(meshes.map((m) => m.width));
@@ -240,14 +240,14 @@ export function mergeMeshes(meshes: CardMesh[]): CardMesh {
     for (const m of meshes) { out.set(m[k], at); at += m[k].length; }
     return out;
   };
-  const indices = new Uint16Array(meshes.reduce((s, m) => s + m.indices.length, 0));
+  const count = meshes.reduce((s, m) => s + m.positions.length / 3, 0);
+  const indices = new (count > 65535 ? Uint32Array : Uint16Array)(meshes.reduce((s, m) => s + m.indices.length, 0));
   let at = 0;
   let base = 0;
   for (const m of meshes) {
     m.indices.forEach((v) => { indices[at++] = v + base; });
     base += m.positions.length / 3;
   }
-  if (base > 65535) throw new Error('Too many vertices. Lower the segments.');
   return { positions: join('positions'), normals: join('normals'), tangents: join('tangents'), uvs: join('uvs'), colors: join('colors'), indices, width: 0 };
 }
 

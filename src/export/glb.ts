@@ -47,7 +47,7 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
     return views.length - 1;
   };
   const accessors: Record<string, unknown>[] = [];
-  const accessor = (data: Float32Array | Uint16Array, type: string, n: number, target: number, bounds = false) => {
+  const accessor = (data: Float32Array | Uint16Array | Uint32Array, type: string, n: number, target: number, bounds = false) => {
     const minMax: Record<string, number[]> = {};
     if (bounds) {
       minMax.min = Array(n).fill(Infinity);
@@ -59,7 +59,7 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
     }
     accessors.push({
       bufferView: view(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), target),
-      componentType: data instanceof Float32Array ? 5126 : 5123, count: data.length / n, type, ...minMax,
+      componentType: data instanceof Float32Array ? 5126 : data instanceof Uint32Array ? 5125 : 5123, count: data.length / n, type, ...minMax,
     });
     return accessors.length - 1;
   };
