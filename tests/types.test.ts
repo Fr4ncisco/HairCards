@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import styles from '../src/assets/hairstyles.json';
-import { assignCards, type Hairstyles } from '../src/core/hair';
+import { assignCards, buildStrip, type Hairstyles } from '../src/core/hair';
 import { CARD_TYPES, cardDefaults, createCard, defaultProject, parseProject } from '../src/core/project';
 import { buildCard } from '../src/core/strands';
 
@@ -47,4 +47,13 @@ it('root variation spreads the roots and leaves other cards alone', () => {
 it('designs saved before these options open the same', () => {
   const card = parseProject({ cards: [{ name: 'Old' }] }).cards[0];
   expect([card.rootVar, card.auto]).toEqual([0, 1]);
+});
+
+it('short strips keep the uneven roots of a card', () => {
+  const p = defaultProject();
+  p.hair.style = 'male';
+  const uv = { x0: 0, x1: 0.1, y0: 0, y1: 1 };
+  const short = (styles as Hairstyles).male.strips[0];
+  const top = (rootVar: number) => Math.min(...buildStrip(short, createCard('a', { rootVar }), uv, p, 0).uvs.filter((_, i) => i % 2));
+  expect(top(50)).toBeCloseTo(0);
 });

@@ -69,7 +69,7 @@ export function buildMesh(card: Card, uv: CardRect, project: Pick<Project, 'aspe
 }
 
 /** Position along a strip: `side` runs across it, `face` points outwards. */
-export interface Frame { centre: V3; side: V3; face: V3 }
+export interface Frame { centre: V3; side: V3; face: V3; /** Extra width factor. */ scale?: number }
 
 /** Relative width along the card, including the tip shape. */
 export function widthFactor(card: Card, t: number): number {
@@ -104,7 +104,7 @@ export function sweep(
       const { centre } = f;
       const side = add([f.side[0] * c, f.side[1] * c, f.side[2] * c], f.face, n);
       const face = add([f.face[0] * c, f.face[1] * c, f.face[2] * c], f.side, -n);
-      const w = width * widthFactor(card, t);
+      const w = width * widthFactor(card, t) * (f.scale ?? 1);
       for (let j = 0; j <= segWidth; j++) {
         const s = (j / segWidth) * 2 - 1;
         const a = (s * cup) / 2;

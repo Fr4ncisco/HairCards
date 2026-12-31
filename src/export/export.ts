@@ -73,7 +73,7 @@ function headSolid(p: Project, { head }: HairAssets): GlbSolid {
 
 function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairAssets | null, only?: Set<number>): Bytes {
   renderer.setProject(p);
-  const pieces = assemble(p, renderer.meshRects(), assets?.styles ?? null, only);
+  const pieces = assemble(p, renderer.meshRects(), assets?.styles ?? null, only, assets?.skull);
   if (!pieces.length) throw new Error('The selected cards are not used in this hairstyle.');
   const { style, showHead } = p.hair;
   const styled = style !== 'cards';

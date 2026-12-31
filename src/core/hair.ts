@@ -2,9 +2,10 @@ import type { CardRect } from './layout';
 import { add, buildMesh, cross, rowOffsets, sweep, unit, widthFactor, type CardMesh, type Frame, type V3 } from './mesh';
 import { CARD_CHOICE, type Card, type Project, type StripEdit, type Zone } from './project';
 import { createRng, subSeed } from './rng';
+import type { Skull } from './skull';
 
 /** One strip of a hairstyle, in centimetres. Layer 0 lies closest to the head. */
-export interface Strip { layer: number; width: number; points: number[][]; normals: number[][] }
+export interface Strip { layer: number; width: number; points: number[][]; normals: number[][]; widths?: number[]; rolls?: number[] }
 export type Hairstyles = Record<'female' | 'male', { strips: Strip[] }>;
 
 /** `index` is the card it shows. `strip` identifies the strip in a hairstyle. */
@@ -42,8 +43,15 @@ export function cardsByLayer(cards: Card[]): [number[], number[], number[]] {
 /** How far the volume setting pushes a strip outwards at `t`, in centimetres. */
 export const volumeLift = (project: Project, t: number) => (project.hair.volume / 100) * 2 * Math.min(1, 0.15 + t * 2.5);
 
-/** Position on a curve by length, so the hair does not stretch where its points are far apart. */
-function byLength(points: number[][]): (part: number) => number {
+/** Value between the points of a strip. Smooth, and never beyond the values at both sides. */
+function between(values: number[], u: number): number {
+  const k = Math.min(values.length - 2, Math.max(0, Math.floor(u)));
+  const f = Math.min(1, Math.max(0, u - k));
+  return values[k] + (values[k + 1] - values[k]) * f * f * (3 - 2 * f);
+}
+
+/** Position on a curve by length, so the hair does not stretch where its points are far apart. `partOf` is the way back. */
+function byLength(points: number[][]): { place(part: number): number; partOf(point: number): number } {
   const last = points.length - 1;
   const n = last * 12;
   const sums = [0];
@@ -54,19 +62,28 @@ function byLength(points: number[][]): (part: number) => number {
   }
   const total = sums[n] || 1;
   const end = Math.hypot(...[0, 1, 2].map((c) => points[last][c] - points[last - 1][c])) || 1;
-  return (part) => {
+  const place = (part: number) => {
     const s = part * total;
     if (s >= total) return last + (s - total) / end;
     let i = 1;
     while (sums[i] < s) i++;
     return ((i - 1 + (s - sums[i - 1]) / (sums[i] - sums[i - 1] || 1)) / n) * last;
   };
+  const partOf = (point: number) => {
+    const at = Math.min(n, Math.max(0, (point / last) * n));
+    const i = Math.min(n - 1, Math.floor(at));
+    return (sums[i] + (sums[i + 1] - sums[i]) * (at - i)) / total;
+  };
+  return { place, partOf };
 }
 
-export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Project, random: number): CardMesh {
+/** Where a strip is and which way it faces, in metres. `width` leaves out the changes along the strip. */
+export interface StripPath { width: number; length: number; frameAt(t: number): Frame; /** `t` of a point of the curve. */ timeOf(point: number): number }
+
+export function stripPath(strip: Strip, card: Card, project: Project, skull: Skull | null = null): StripPath {
   const last = strip.points.length - 1;
   const scale = project.hair.length / 100;
-  const place = byLength(strip.points);
+  const { place, partOf } = byLength(strip.points);
   const width = (strip.width / 100) * (project.hair.width / 100);
   const curve = (t: number): V3 => {
     const u = place(t * scale);
@@ -83,24 +100,61 @@ export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Proj
   }
   const normal = (t: number) => unit(curvePoint(strip.normals, Math.min(last, place(t * scale))));
   const roll = (t: number) => (card.twist * Math.PI / 180) * t;
+  const { widths, rolls } = strip;
+  const own = (t: number) => (rolls ? (between(rolls, place(t * scale)) * Math.PI) / 180 : 0);
+  const wide = (t: number) => (widths ? between(widths, place(t * scale)) / 100 : 1);
   // Wave and twist of the card. Both only push outwards, so they never enter the head.
   // Waves keep the size in centimetres they have on the card, so short hair does not get cramped.
   const cycles = card.meshWaveCycles * (length * 100 / card.meshLength);
-  const centre = (t: number): V3 => {
+  const base = (t: number): V3 => {
     const wave = (1 + Math.sin(t * cycles * Math.PI * 2)) * (card.meshWave / 100) * 0.15 * length * Math.min(1, t * 4);
     const edge = Math.abs(Math.sin(roll(t))) * (width / 2) * widthFactor(card, t);
     return wave + edge ? add(curve(t), normal(t), wave + edge) : curve(t);
   };
   const step = card.meshWave ? Math.min(0.02, 0.02 / Math.max(cycles, 1)) : 0.02;
-  const frameAt = (t: number): Frame => {
-    const tan = unit(add(centre(Math.min(1, t + step)), centre(Math.max(0, t - step)), -1));
+  const axes = (t: number, middle: (t: number) => V3, angle: number) => {
+    const tan = unit(add(middle(Math.min(Math.max(1, t), t + step)), middle(Math.max(0, t - step)), -1));
     const side = unit(cross(normal(t), tan));
     const face = cross(tan, side);
-    const [c, s] = [Math.cos(roll(t)), Math.sin(roll(t))];
-    return { centre: centre(t), side: add([side[0] * c, side[1] * c, side[2] * c], face, s), face: add([face[0] * c, face[1] * c, face[2] * c], side, -s) };
+    const [c, s] = [Math.cos(angle), Math.sin(angle)];
+    return { side: add([side[0] * c, side[1] * c, side[2] * c], face, s), face: add([face[0] * c, face[1] * c, face[2] * c], side, -s) };
   };
+  // A point turned or widened by hand moves away from the head only when its edges would go deeper than before.
+  const cup = (card.cup * Math.PI) / 180;
+  const shaped = !!skull && !!(widths || rolls);
+  const depth = (p: V3, { side, face }: Pick<Frame, 'side' | 'face'>, half: number) => {
+    const [x, z] = cup > 1e-3 ? [(2 * half / cup) * Math.sin(cup / 2), (2 * half / cup) * (Math.cos(cup / 2) - 1)] : [half, 0];
+    return Math.min(...[-1, 1].map((k) => {
+      const q = add(add(p, side, k * x), face, z);
+      return skull!.distance([q[0] * 100, q[1] * 100, q[2] * 100]);
+    }));
+  };
+  const lift = (p: V3, t: number, frame: Pick<Frame, 'side' | 'face'>): V3 => {
+    if (!shaped || (Math.abs(own(t)) < 1e-3 && wide(t) <= 1)) return p;
+    const half = (width / 2) * widthFactor(card, t);
+    const goal = Math.min(0.05, depth(base(t), axes(t, base, roll(t)), half));
+    const n = normal(t);
+    for (let i = 0; i < 20; i++) {
+      const need = goal - depth(p, frame, half * wide(t));
+      if (need < 0.005) break;
+      p = add(p, n, (need * 1.2) / 100);
+    }
+    return p;
+  };
+  const centre = (t: number): V3 => (shaped ? lift(base(t), t, axes(t, base, roll(t) + own(t))) : base(t));
+  const frameAt = (t: number): Frame => {
+    const frame = axes(t, centre, roll(t) + own(t));
+    // moving away tilts the strip a little, so its edges are checked again
+    return { centre: lift(centre(t), t, frame), ...frame, scale: wide(t) };
+  };
+  return { width, length, frameAt, timeOf: (point) => partOf(point) / scale };
+}
+
+export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Project, random: number, skull: Skull | null = null): CardMesh {
+  const { width, length, frameAt } = stripPath(strip, card, project, skull);
   // Short strips show only the lower part of the texture, so strands are not squashed too much.
-  const share = Math.min(1, Math.max(0.55, (length / width) * ((uv.x1 - uv.x0) / (uv.y1 - uv.y0))));
+  // Cards with uneven roots show it all: cutting the texture would leave a straight root.
+  const share = card.rootVar ? 1 : Math.min(1, Math.max(0.55, (length / width) * ((uv.x1 - uv.x0) / (uv.y1 - uv.y0))));
   return sweep(card, { ...uv, y0: uv.y1 - share * (uv.y1 - uv.y0) }, project, width, frameAt, random);
 }
 
@@ -150,8 +204,8 @@ export function assignCards(project: Project, strips: Strip[]): number[] {
   });
 }
 
-/** Meshes for the current style: loose cards in a row, or the strips of a hairstyle. */
-export function assemble(project: Project, rects: CardRect[], styles: Hairstyles | null, only?: Set<number>): Piece[] {
+/** Meshes for the current style: loose cards in a row, or the strips of a hairstyle. With `skull`, changed strips keep out of the head. */
+export function assemble(project: Project, rects: CardRect[], styles: Hairstyles | null, only?: Set<number>, skull: Skull | null = null): Piece[] {
   const { style } = project.hair;
   if (style === 'cards' || !styles) {
     const ids = project.cards.map((_, i) => i).filter((i) => !only || only.has(i));
@@ -172,7 +226,7 @@ export function assemble(project: Project, rects: CardRect[], styles: Hairstyles
     const own = edit ? project.cards.findIndex((c) => CARD_CHOICE + c.name === edit.card) : -1;
     const index = own >= 0 ? own : chosen[id] ?? cardForAdded(project, s, id);
     if (only && !only.has(index)) return [];
-    return [{ index, strip: id, mesh: buildStrip(s, project.cards[index], rects[index], project, createRng(subSeed(1, 4, id))()), x: 0 }];
+    return [{ index, strip: id, mesh: buildStrip(s, project.cards[index], rects[index], project, createRng(subSeed(1, 4, id))(), skull), x: 0 }];
   });
 }
 

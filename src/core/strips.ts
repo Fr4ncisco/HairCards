@@ -1,6 +1,6 @@
 import { curvePoint, type Hairstyles, type Strip } from './hair';
 import { add, unit, type V3 } from './mesh';
-import type { Project, StripEdit } from './project';
+import { POINT_ROLL, POINT_WIDTH, STRIP_POINTS, type Project, type StripEdit } from './project';
 import type { Skull } from './skull';
 
 export type StyleName = keyof Hairstyles;
@@ -109,13 +109,35 @@ export function movePoint(strip: StripEdit, index: number, target: V3, influence
   let to = target;
   if (index === 0) to = toHeight(to, Math.max(GAP, skull.distance(from[0])), skull);
   const move = add(to, from[index], -1);
-  const reach = (influence / 100) * 2.5;
-  const points = from.map((p, i) => {
-    const d = Math.abs(i - index);
-    const w = d === 0 ? 1 : i === 0 || reach < 0.05 ? 0 : Math.exp(-(d * d) / (2 * reach * reach));
-    return add(p, move, w);
-  });
+  const points = from.map((p, i) => add(p, move, i === 0 && index !== 0 ? 0 : reachOf(Math.abs(i - index), influence)));
   return { ...strip, ...settle(from, points, strip.normals as V3[], skull, index) };
+}
+
+/** Part of a change that reaches a point `d` places away. */
+const reachOf = (d: number, influence: number) => {
+  const reach = (influence / 100) * 2.5;
+  return d === 0 ? 1 : reach < 0.05 ? 0 : Math.exp(-(d * d) / (2 * reach * reach));
+};
+
+export const pointWidth = (s: StripEdit, i: number) => s.widths?.[i] ?? POINT_WIDTH.def;
+export const pointRoll = (s: StripEdit, i: number) => s.rolls?.[i] ?? POINT_ROLL.def;
+
+/** Sets the width (percent) or turn (degrees) of a point. The others follow as they do when it moves, the root too. */
+export function shapePoint(strip: StripEdit, index: number, change: { width?: number; roll?: number }, influence: number): StripEdit {
+  const out = { ...strip };
+  const all = Array.from({ length: STRIP_POINTS }, (_, i) => i);
+  const fit = (v: number, { min, max }: { min: number; max: number }) => Math.round(Math.min(max, Math.max(min, v)) * 10) / 10;
+  if (change.width !== undefined) {
+    const by = fit(change.width, POINT_WIDTH) / pointWidth(strip, index);
+    out.widths = all.map((i) => fit(pointWidth(strip, i) * by ** reachOf(Math.abs(i - index), influence), POINT_WIDTH));
+    if (out.widths.every((v) => Math.abs(v - POINT_WIDTH.def) < 0.3)) delete out.widths;
+  }
+  if (change.roll !== undefined) {
+    const by = fit(change.roll, POINT_ROLL) - pointRoll(strip, index);
+    out.rolls = all.map((i) => fit(pointRoll(strip, i) + by * reachOf(Math.abs(i - index), influence), POINT_ROLL));
+    if (out.rolls.every((v) => Math.abs(v) < 0.3)) delete out.rolls;
+  }
+  return out;
 }
 
 /** Copy placed next to the original, or on the other side of the head. Returns its id. */
@@ -127,6 +149,7 @@ export function copyStrip(project: Project, style: StyleName, strip: StripEdit, 
   const from = (strip.points as V3[]).map(flip);
   const points = mirror ? from : from.map((p) => add(p, across, strip.width * 0.5));
   const id = nextId(project, style);
-  saveStrip(project, style, { ...structuredClone(strip), id, ...settle(from, points, (strip.normals as V3[]).map(flip), skull) });
+  const rolls = mirror && strip.rolls ? { rolls: strip.rolls.map((v) => 0 - v) } : {};
+  saveStrip(project, style, { ...structuredClone(strip), ...rolls, id, ...settle(from, points, (strip.normals as V3[]).map(flip), skull) });
   return id;
 }

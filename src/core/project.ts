@@ -98,10 +98,18 @@ const hairDefaults = (): HairSettings => ({
 const zoneChoice = (v: unknown) => (typeof v === 'string' && v.startsWith(CARD_CHOICE) ? v.slice(0, 45) : oneOf<string>(v, ZONE_CHOICES, 'auto'));
 
 /** A strip changed or added by hand, in centimetres. `card` is `zone` or a card choice. */
-export interface StripEdit { id: number; gone?: true; layer: number; width: number; points: number[][]; normals: number[][]; card: string }
+export interface StripEdit {
+  id: number; gone?: true; layer: number; width: number; points: number[][]; normals: number[][]; card: string;
+  /** Width of each point, percent of the strip. Missing when all are 100. */
+  widths?: number[];
+  /** Turn of each point around the strip, in degrees. Missing when all are 0. */
+  rolls?: number[];
+}
 export type StripEdits = Record<'female' | 'male', StripEdit[]>;
 export const STRIP_POINTS = 6;
 export const STRIP_WIDTH: Omit<Range, 'def'> = { min: 0.5, max: 10, step: 0.1 };
+export const POINT_WIDTH: Range = { min: 25, max: 300, step: 1, def: 100 };
+export const POINT_ROLL: Range = { min: -180, max: 180, step: 1, def: 0 };
 
 export interface Project {
   version: number;
@@ -194,10 +202,16 @@ function parseEdits(input: unknown): StripEdit[] {
     const id = raw?.id;
     if (!raw || !points || !normals || typeof id !== 'number' || !Number.isInteger(id) || id < 0 || seen.has(id)) return [];
     seen.add(id);
+    const each = (v: unknown, r: Range) => {
+      const out = Array.isArray(v) && v.length === STRIP_POINTS ? v.map((n) => clamp(n, r)) : [];
+      return out.some((n) => n !== r.def) ? out : null;
+    };
+    const [widths, rolls] = [each(raw.widths, POINT_WIDTH), each(raw.rolls, POINT_ROLL)];
     return [{
       id, ...(raw.gone === true ? { gone: true as const } : {}), layer: Math.round(clamp(raw.layer, { min: 0, max: 2, step: 1, def: 0 })),
       width: clamp(raw.width, { ...STRIP_WIDTH, def: 4 }), points, normals,
       card: typeof raw.card === 'string' && raw.card.startsWith(CARD_CHOICE) ? raw.card.slice(0, 45) : 'zone',
+      ...(widths ? { widths } : {}), ...(rolls ? { rolls } : {}),
     }];
   });
 }

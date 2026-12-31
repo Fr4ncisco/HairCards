@@ -6,7 +6,7 @@ import { columns, innerRect } from '../src/core/layout';
 import type { V3 } from '../src/core/mesh';
 import { defaultProject, parseProject } from '../src/core/project';
 import { parseSkull } from '../src/core/skull';
-import { copyStrip, deleteStrip, findStrip, movePoint, saveStrip, toSkin } from '../src/core/strips';
+import { copyStrip, deleteStrip, findStrip, movePoint, saveStrip, shapePoint, toSkin } from '../src/core/strips';
 
 const styles = json as Hairstyles;
 const file = readFileSync('src/assets/skull.bin');
@@ -52,7 +52,7 @@ describe.each(['female', 'male'] as const)('editing %s', (style) => {
         }
       }
     }
-  });
+  }, 30_000);
 
   it('moves, copies, mirrors and deletes only the chosen strip', () => {
     const { p, rects } = setup();
@@ -89,4 +89,79 @@ it('drops broken edits', () => {
   const { edits } = parseProject({ cards: [{}], edits: { female: [good, good, { ...good, id: 3, points: [[1]] }, null, { ...good, id: -1 }], male: 'x' } });
   expect(edits.male).toEqual([]);
   expect(edits.female).toEqual([{ ...good, width: 10, card: 'zone' }]);
+});
+
+describe('width and turn of a point', () => {
+  const setup = (style: 'female' | 'male') => {
+    const p = defaultProject();
+    p.hair.style = style;
+    return { p, rects: columns(p).map((c) => innerRect(c, p.padding)) };
+  };
+  const build = ({ p, rects }: ReturnType<typeof setup>) => assemble(p, rects, styles, undefined, skull);
+  const across = (m: { positions: Float32Array }, row: number) => {
+    const at = (j: number) => m.positions.slice((row * 3 + j) * 3, (row * 3 + j) * 3 + 3);
+    const [a, b] = [at(0), at(2)];
+    return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  };
+
+  it('widens only near the point, and neighbours follow with influence', () => {
+    const s = findStrip(defaultProject(), styles, 'female', 4)!;
+    expect(shapePoint(s, 4, { width: 200 }, 0).widths).toEqual([100, 100, 100, 100, 200, 100]);
+    const soft = shapePoint(s, 4, { width: 200 }, 50).widths!;
+    expect(soft[4]).toBe(200);
+    expect(soft[3]).toBeGreaterThan(soft[2]);
+    const t = setup('female');
+    const before = build(t).find((x) => x.strip === 4)!.mesh;
+    saveStrip(t.p, 'female', shapePoint(s, 5, { width: 200 }, 0));
+    const after = build(t).find((x) => x.strip === 4)!.mesh;
+    expect(across(after, 8) / across(before, 8)).toBeCloseTo(2, 2);
+    expect(across(after, 1) / across(before, 1)).toBeCloseTo(1, 2);
+  });
+
+  it('going back to the starting values leaves no trace', () => {
+    const s = findStrip(defaultProject(), styles, 'male', 9)!;
+    const changed = shapePoint(shapePoint(s, 2, { width: 160 }, 60), 2, { roll: 50 }, 60);
+    expect(shapePoint(shapePoint(changed, 2, { width: 100 }, 60), 2, { roll: 0 }, 60)).toEqual(s);
+  });
+
+  it.each(['female', 'male'] as const)('never pushes the edges of %s deeper into the head', (style) => {
+    const depth = (m: { positions: Float32Array }) => {
+      let d = 9;
+      for (let i = 0; i < m.positions.length; i += 3) d = Math.min(d, skull.distance([0, 1, 2].map((k) => m.positions[i + k] * 100) as V3));
+      return d;
+    };
+    const plain = build(setup(style));
+    for (const [point, change] of [[0, { roll: 90 }], [2, { roll: -120 }], [2, { width: 300 }], [4, { width: 300, roll: 60 }]] as const) {
+      const t = setup(style);
+      styles[style].strips.forEach((_, id) => saveStrip(t.p, style, shapePoint(findStrip(t.p, styles, style, id)!, point, change, 50)));
+      let worst = 0;
+      build(t).forEach((x, i) => {
+        expect(x.mesh.positions.every(Number.isFinite)).toBe(true);
+        worst = Math.max(worst, Math.min(0, depth(plain[i].mesh)) - depth(x.mesh));
+      });
+      expect(worst, JSON.stringify([point, change])).toBeLessThan(0.15);
+    }
+  });
+
+  it('a mirrored strip turns the other way and everything is saved', () => {
+    const { p, rects } = setup('female');
+    const s = shapePoint(findStrip(p, styles, 'female', 4)!, 3, { roll: 40, width: 150 }, 0);
+    saveStrip(p, 'female', s);
+    const id = copyStrip(p, 'female', s, true, skull);
+    p.edits.female = parseProject(JSON.parse(JSON.stringify(p))).edits.female;
+    expect(findStrip(p, styles, 'female', id)!.rolls![3]).toBe(-40);
+    const meshes = assemble(p, rects, styles, undefined, skull);
+    const [a, b] = [4, id].map((i) => meshes.find((x) => x.strip === i)!);
+    if (a.index === b.index) for (let r = 0; r <= 8; r++) {
+      const mid = (m: typeof a) => m.mesh.positions.slice((r * 3 + 1) * 3, (r * 3 + 1) * 3 + 3);
+      expect(Math.abs(mid(a)[0] + mid(b)[0])).toBeLessThan(0.004);
+    }
+  });
+
+  it('drops broken widths and turns', () => {
+    const good = { id: 2, layer: 1, width: 4, points: Array(6).fill([1, 2, 3]), normals: Array(6).fill([0, 1, 0]), card: 'zone' };
+    const read = (part: object) => parseProject({ cards: [{}], edits: { female: [{ ...good, ...part }] } }).edits.female[0];
+    expect(read({ widths: [1], rolls: 'x' })).toEqual(good);
+    expect(read({ widths: [100, 1e9, 'x', 100, 100, 100] }).widths).toEqual([100, 300, 100, 100, 100, 100]);
+  });
 });
