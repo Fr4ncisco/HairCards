@@ -1,7 +1,7 @@
 import './ui/style.css';
 import {
-  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, HEAD_STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, DRAW_HEIGHT, MAX_EDITS, MAX_SURFACES, STRIP_POINTS, SURFACE_PARAMS, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, exportStyle, onHead, parseProject, IMPORT_DEFAULTS, IMPORT_PARAMS, sanitizePrefix,
-  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type ImportedPiece, type Shown, type StripEdit, type StyleName, type Surface, type SurfaceParam,
+  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, HEAD_STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, DRAW_HEIGHT, MAX_EDITS, MAX_SURFACES, STRIP_POINTS, SURFACE_PARAMS, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, exportStyle, onHead, parseProject, IMPORT_DEFAULTS, IMPORT_PARAMS, EXTRA_MAPS, HEAD_PARAMS, ROOT_SHADE, newImported, sanitizePrefix,
+  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type ImportedPiece, type Shown, type StripEdit, type StyleName, type Surface, type SurfaceParam, type HeadParam, type MapName,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
 import { assemble, baseStrips, cardsByLayer, stripPath, zoneOf, type Piece } from './core/hair';
@@ -9,10 +9,11 @@ import { add, cross, triangleCount, widthFactor, type V3 } from './core/mesh';
 import { FIRST_ADDED, castRay, copyStrip, deleteStrip, evenly, extendStroke, findStrip, nextId, saveStroke, startStroke, type Stroke, movePoint, pointRoll, pointWidth, saveStrip, shapePoint, toSkin } from './core/strips';
 import { createSurface, moveSurface, nextSurfaceId, releaseSurface, startHanging, surfaceLines, surfaceOf, surfaceStrips } from './core/surface';
 import { assembleImported, recognize, similar, type ImportedHair, type ImportedMesh } from './core/imported';
+import { fitHead, type HeadFit } from './core/headfit';
 import { readGlb } from './core/glbread';
-import { exportGlb, exportZip, texturesAndUvs, type Progress } from './export/export';
+import { exportGlb, exportZip, forBlender, type Progress } from './export/export';
 import { ALPHA_CUTOFF } from './export/glb';
-import { addonZip, findLink, meshFromBlender, sendToBlender } from './ui/blender';
+import { addonZip, cameFromBlender, findLink, meshFromBlender, sendToBlender } from './ui/blender';
 import { keepMesh, keptMesh } from './ui/meshstore';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -50,6 +51,7 @@ const UNITS: Partial<Record<CardParam, string>> = {
 };
 const UNITLESS = new Set<string>(['count', 'clumps', 'waveFreq', 'seed', 'width', 'meshWaveCycles', 'segLength', 'segWidth', 'planes']);
 const HINTS: Partial<Record<string, TextKey>> = { thickness: 'h_thickness', width: 'h_width', curl: 'h_curl', meshWidth: 'h_meshWidth', bendPos: 'h_bendPos', planes: 'h_planes', rootVar: 'h_rootVar', auto: 'h_auto' };
+const HEAD_KEYS = Object.keys(HEAD_PARAMS) as HeadParam[];
 const isMeshKey = (k: CardParam) => (MESH_KEYS as readonly CardParam[]).includes(k);
 
 function start(): void {
@@ -85,6 +87,18 @@ function start(): void {
   /** Selected pieces of the imported hair. */
   let pieces = new Set<number>();
   const { link, fresh } = findLink();
+  /** Where the export goes. */
+  type Target = 'blender' | 'glb' | 'zip';
+  let target: Target = link ? 'blender' : 'glb';
+  let exportPicked = false;
+  /** Place of the head in every imported hair. */
+  const fits = new WeakMap<ImportedHair, HeadFit>();
+  const headFit = (hair: ImportedHair) => {
+    if (!assets) return null;
+    let fit = fits.get(hair);
+    if (!fit) fits.set(hair, fit = fitHead(hair, assets.skull));
+    return fit;
+  };
   const brush = { card: 'zone', width: 4, height: DRAW_HEIGHT.def, mirror: false };
   let stroke: (Stroke & { id: number }) | null = null;
   let dragged: StripEdit | null = null;
@@ -106,7 +120,7 @@ function start(): void {
   const tabs = h('div', { className: 'tabs' });
   const undoBtn = h('button', { onclick: () => { store.undo(); changed(); } }, t('undo'));
   const redoBtn = h('button', { onclick: () => { store.redo(); changed(); } }, t('redo'));
-  const exportBtn = h('button', { className: 'primary', onclick: () => void runExport() }, t('export'));
+  const exportBtn = h('button', { className: 'primary', onclick: () => { tab = 'atlas'; drawChrome(); drawPanel(); } }, t('export'));
   const file = h('input', { type: 'file', accept: '.json,.glb,application/json,model/gltf-binary', hidden: true });
 
   canvas.addEventListener('webglcontextlost', () => { status.textContent = t('contextLost'); });
@@ -319,7 +333,7 @@ function start(): void {
     const p = store.project;
     meshes.set(hair.key, hair);
     void keepMesh(mesh);
-    if (p.imported?.key !== hair.key) p.imported = { key: hair.key, name: mesh.name.slice(0, 80), shuffle: 1, pieces: [] };
+    if (p.imported?.key !== hair.key) p.imported = newImported(hair.key, mesh.name);
     pieces = new Set();
     await setMode(true);
     await setStyle('imported');
@@ -359,11 +373,11 @@ function start(): void {
     const count = (list: typeof shown) => list.reduce((s, x) => s + x.mesh.indices.length / 3, 0);
     const picked = shown.filter((x) => preview.selection.has(x.index));
     trisLabel.textContent = `${count(shown)} ${t('triangles')} (${count(picked)} ${t('selectedTris')})`;
-    view3d.setPieces(store.project, onlySelected ? picked : shown, preview.selection, assets?.head ?? null, stripView(shown), own && hair ? { centre: hair.centre, size: hair.size, picked: pieces } : null);
+    view3d.setPieces(store.project, onlySelected ? picked : shown, preview.selection, assets?.head ?? null, stripView(shown), own && hair ? { centre: hair.centre, size: hair.size, fit: headFit(hair), picked: pieces } : null);
   };
   /** Downloads the head when the project needs it. False when it failed. */
   async function needAssets(): Promise<boolean> {
-    if (assets || !onHead(store.project.hair.style)) return true;
+    if (assets || store.project.hair.style === 'cards') return true;
     try {
       assets = await loadHairAssets();
       return true;
@@ -616,12 +630,8 @@ function start(): void {
     const p = store.project;
     const own = p.imported;
     const hair = imported();
-    const blender = group(t('g_blender'),
-      ...(link && hair ? [h('button', { className: 'wide', title: t('h_sendBlender'), onclick: () => void toBlender() }, t('sendBlender'))] : []),
-      h('p', { className: 'note' }, t(link ? 'blenderNote' : 'addonNote')),
-      addonButton());
     if (!own || !hair) {
-      panel.replaceChildren(group(t('s_imported'), h('p', { className: 'note' }, `${own?.name ?? ''}. ${t('importAgain')}`), h('button', { className: 'wide', onclick: () => file.click() }, t('importHair'))), blender);
+      panel.replaceChildren(group(t('s_imported'), h('p', { className: 'note' }, `${own?.name ?? ''}. ${t('importAgain')}`), h('button', { className: 'wide', onclick: () => file.click() }, t('importHair'))));
       return;
     }
     pieces = new Set([...pieces].filter((i) => i < hair.pieces.length));
@@ -639,6 +649,12 @@ function start(): void {
     const part = (k: 'width' | 'shift', label: TextKey, hint: TextKey) => slider({
       label: t(label), hint: t(hint), value: first[k], ...IMPORT_PARAMS[k], unit: '%', onInput: (v) => { setPieces({ [k]: v }); meshLive(); }, onCommit: commit,
     });
+    const shade = slider({
+      label: t('rootShade'), hint: t('h_rootShade'), value: own.rootShade, ...ROOT_SHADE, unit: '%', onInput: (v) => { own.rootShade = v; meshLive(); }, onCommit: commit,
+      reset: resetButton(t('rootShade'), () => own.rootShade === ROOT_SHADE.def, () => { own.rootShade = ROOT_SHADE.def; }),
+    });
+    const box = h('input', { type: 'checkbox', checked: p.hair.showHead });
+    box.addEventListener('change', () => { p.hair.showHead = box.checked; changed(); });
     const alike = () => { pieces = new Set([...pieces].flatMap((i) => similar(hair, i))); drawPanel(); meshLive(); };
     panel.replaceChildren(
       group(first ? `${t('piece')}: ${list.length}` : t('piece'), ...(first ? [
@@ -653,8 +669,15 @@ function start(): void {
         h('p', { className: 'note' }, `${t('piecesTotal')}: ${hair.pieces.length} · ${t('piecesChanged')}: ${own.pieces.length}`),
         h('button', { className: 'wide', title: t('h_shufflePieces'), onclick: () => { own.shuffle = randomSeed(); changed(); } }, t('shuffle')),
         h('button', { className: 'wide', disabled: !own.pieces.length, onclick: () => { own.pieces = []; changed(); } }, t('resetPieces')),
+        shade,
         h('p', { className: 'note' }, t('importNote'))),
-      blender);
+      group([t('head'), resetButton(t('head'), () => p.hair.showHead && HEAD_KEYS.every((k) => own.head[k] === HEAD_PARAMS[k].def), () => { p.hair.showHead = true; own.head = newImported('', '').head; })],
+        h('label', { className: 'check', title: t('h_showHeadImported') }, box, t('showHead')),
+        ...HEAD_KEYS.map((k) => slider({
+          label: t(`head_${k}`), value: own.head[k], ...HEAD_PARAMS[k], unit: { size: '%', up: 'cm', forward: 'cm', turn: '°' }[k], onInput: (v) => { own.head[k] = v; meshLive(); }, onCommit: commit,
+          reset: resetButton(t(`head_${k}`), () => own.head[k] === HEAD_PARAMS[k].def, () => { own.head[k] = HEAD_PARAMS[k].def; }),
+        })),
+        h('p', { className: 'note' }, t('headNote'))));
   }
 
   function drawPanel(): void {
@@ -749,6 +772,7 @@ function start(): void {
       const prefix = h('input', { type: 'text', value: p.prefix, maxLength: 60 });
       prefix.addEventListener('change', () => { p.prefix = prefix.value = sanitizePrefix(prefix.value); commit(); });
       panel.replaceChildren(
+        exportGroup(check),
         group(t('atlas'),
           select(t('size'), String(p.size), SIZES.filter((s) => s <= renderer.maxSize).map((s) => [String(s), `${s} px`] as const), (v) => { p.size = Number(v); commit(); }),
           select(t('aspect'), String(p.aspect), [['1', t('square')], ['2', t('wide')]], (v) => { p.aspect = v === '2' ? 2 : 1; commit(); live(); preview.fit(); }),
@@ -757,31 +781,19 @@ function start(): void {
           h('label', { className: 'row' }, h('span', { className: 'label' }, t('prefix')), prefix)),
         group(t('packedTitle'), ...(['R', 'G', 'B', 'A'] as const).map((ch, i) =>
           select<PackSource>(ch, p.packed[i], PACK_SOURCES.map((s) => [s, s] as const), (v) => { p.packed[i] = v; commit(); preview.refresh(true); }))),
-        group(t('mapsTitle'), h('div', { className: 'checks' }, ...MAPS.map((m) => {
-          const box = h('input', { type: 'checkbox', checked: p.exportMaps.includes(m) });
-          box.addEventListener('change', () => { p.exportMaps = MAPS.filter((x) => (x === m ? box.checked : p.exportMaps.includes(x))); commit(); });
-          return h('label', {}, box, m);
-        }))),
-        group(t('glbTitle'),
-          select(t('alphaMode'), p.mesh.alpha, [['mask', t('mask')], ['blend', t('blend')]], (v) => { p.mesh.alpha = v; commit(); meshLive(); }, t('h_alphaMode')),
-          select(t('textures'), p.mesh.embedTextures ? 'in' : 'out', [['in', t('embedded')], ['out', t('separate')]], (v) => { p.mesh.embedTextures = v === 'in'; commit(); }),
-          check('inZip'),
-          h('p', { className: 'note' }, `${t('glbShows')}: ${t(`s_${exportStyle(p)}`)}`),
-          h('div', { className: 'tools glb' },
-            h('button', { onclick: () => void runGlb(false) }, t('exportGlbAll')),
-            h('button', { onclick: () => void runGlb(true) }, t('exportGlbSel')))),
-        group(t('g_blender'), h('p', { className: 'note' }, t('addonNote')), addonButton()),
       );
     }
     syncResets();
   }
 
+  /** Button that exports, in the Export tab. */
+  let goButton = h('button', {});
   const progress: Progress = (i, total, file) => { status.textContent = `${t('exporting')} ${file} (${i + 1}/${total})`; };
 
   /** One slow job at a time, with its errors in the status. */
   async function work(job: () => Promise<string>): Promise<void> {
     if (busy) return;
-    busy = exportBtn.disabled = true;
+    busy = goButton.disabled = true;
     status.textContent = `${t('zipping')}…`;
     try {
       await new Promise((r) => setTimeout(r, 30)); // let the status paint before the heavy work
@@ -789,7 +801,7 @@ function start(): void {
     } catch (e) {
       status.textContent = `${t('exportFailed')}: ${(e as Error).message}`;
     } finally {
-      busy = exportBtn.disabled = false;
+      busy = goButton.disabled = false;
       preview.refresh();
     }
   }
@@ -799,21 +811,60 @@ function start(): void {
     download(data, name, name.endsWith('.zip') ? 'application/zip' : 'model/gltf-binary');
     return `${t('exported')} ${name} (${(data.length / 1048576).toFixed(1)} MB)`;
   });
-  const toBlender = () => work(async () => {
-    const hair = imported();
-    if (!link || !hair) throw new Error(t('importAgain'));
-    const { material, uvs, color, normal } = await texturesAndUvs(renderer, store.project, hair, progress);
-    await sendToBlender(link, { material, alpha: store.project.mesh.alpha, cutoff: ALPHA_CUTOFF }, uvs, color, normal);
-    return t('sentBlender');
-  });
-
+  /** A mesh sent by Blender only needs its new UVs. Any other hair goes there as a new object. */
+  const onlyUvs = () => store.project.hair.style === 'imported' && cameFromBlender(imported()?.key);
+  const only = () => (exportPicked ? new Set(preview.selection) : undefined);
   const exportAssets = async (needed: boolean) => (needed && onHead(store.project.hair.style) ? loadHairAssets() : null);
-  const runExport = async () => {
-    const p = store.project;
-    if (!p.exportMaps.length && !p.mesh.inZip) { status.textContent = t('noMaps'); return; }
-    await run(async () => ({ name: `${p.prefix}_${p.size}.zip`, data: await exportZip(renderer, p, await exportAssets(p.mesh.inZip), imported(), progress) }));
+  const EXPORTS: Record<Target, () => Promise<void>> = {
+    blender: () => work(async () => {
+      if (!link) throw new Error(t('noLink'));
+      const design = await forBlender(renderer, store.project, await exportAssets(true), imported(), onlyUvs(), only(), progress);
+      await sendToBlender(link, { alpha: store.project.mesh.alpha, cutoff: ALPHA_CUTOFF }, design);
+      return t('sentBlender');
+    }),
+    glb: () => run(async () => exportGlb(renderer, store.project, await exportAssets(true), imported(), only(), progress)),
+    zip: async () => {
+      const p = store.project;
+      if (!p.exportMaps.length && !p.mesh.inZip) { status.textContent = t('noMaps'); return; }
+      await run(async () => ({ name: `${p.prefix}_${p.size}.zip`, data: await exportZip(renderer, p, await exportAssets(p.mesh.inZip), imported(), progress) }));
+    },
   };
-  const runGlb = (selected: boolean) => run(async () => exportGlb(renderer, store.project, await exportAssets(true), imported(), selected ? new Set(preview.selection) : undefined, progress));
+
+  /** Where the hair goes, what goes with it and the button that sends it. */
+  function exportGroup(check: (k: 'inZip') => HTMLElement): HTMLElement {
+    const p = store.project;
+    const to: Target = target;
+    const maps = MAPS.map((m) => {
+      const extra = (EXTRA_MAPS as readonly MapName[]).includes(m);
+      const list = to === 'zip' ? p.exportMaps : p.extraMaps[to];
+      const box = h('input', { type: 'checkbox', checked: list.includes(m) || (to !== 'zip' && !extra), disabled: to !== 'zip' && !extra });
+      box.addEventListener('change', () => {
+        const now = MAPS.filter((x) => (x === m ? box.checked : list.includes(x)));
+        if (to === 'zip') p.exportMaps = now;
+        else p.extraMaps[to] = now;
+        commit();
+        drawPanel();
+      });
+      return h('label', {}, box, m);
+    });
+    const picked = h('input', { type: 'checkbox', checked: exportPicked });
+    picked.addEventListener('change', () => { exportPicked = picked.checked; });
+    goButton = h('button', { className: 'primary wide', disabled: busy || (to === 'blender' && !link), onclick: () => void EXPORTS[to]() }, t(`go_${to}`));
+    const uvs = to === 'blender' && onlyUvs();
+    const alpha = select(t('alphaMode'), p.mesh.alpha, [['mask', t('mask')], ['blend', t('blend')]], (v) => { p.mesh.alpha = v; commit(); meshLive(); }, t('h_alphaMode'));
+    return group(t('exportTo'),
+      select(t('target'), to, [['blender', t('to_blender')], ['glb', t('to_glb')], ['zip', t('to_zip')]], (v) => { target = v; drawPanel(); }),
+      ...(to === 'zip' ? [] : [
+        alpha,
+        ...(to === 'glb' ? [select(t('textures'), p.mesh.embedTextures ? 'in' : 'out', [['in', t('embedded')], ['out', t('separate')]], (v) => { p.mesh.embedTextures = v === 'in'; commit(); })] : []),
+        ...(uvs ? [] : [h('label', { className: 'check', title: t('h_onlyPicked') }, picked, t('onlyPicked'))])]),
+      h('h3', {}, t('maps')),
+      h('div', { className: 'checks' }, ...maps),
+      ...(to === 'zip' ? [check('inZip')] : []),
+      ...(to === 'zip' ? [] : [h('p', { className: 'note' }, uvs ? t('blenderNote') : `${t('willSend')}: ${t(`s_${exportStyle(p)}`)}${to === 'glb' && p.extraMaps.glb.length ? `. ${t('glbInZip')}` : ''}`)]),
+      goButton,
+      ...(to === 'blender' ? [...(link ? [] : [h('p', { className: 'note' }, t('noLink'))]), h('p', { className: 'note' }, t('addonNote')), addonButton()] : []));
+  }
 
   const backColor = h('input', { type: 'color', value: '#c8a58c', 'aria-label': t('custom') });
   const setBack = (v: string) => { preview.back = v; preview.refresh(); view3d?.setBackground(v); };
@@ -876,12 +927,19 @@ function start(): void {
   live();
   if (link && fresh) {
     status.textContent = `${t('fromBlender')}…`;
-    meshFromBlender(link).then(importHair).catch((e: Error) => { status.textContent = `${t('openFailed')}: ${e.message}`; });
+    meshFromBlender(link).then(async (mesh) => {
+      if (mesh) { await importHair(mesh); cameFromBlender(store.project.imported?.key, true); drawPanel(); return; }
+      status.textContent = t('connected');
+      tab = 'atlas';
+      drawChrome();
+      drawPanel();
+    }).catch((e: Error) => { status.textContent = `${t('openFailed')}: ${e.message}`; });
   } else if (store.project.imported) {
-    void keptMesh().then((mesh) => {
+    void keptMesh().then(async (mesh) => {
       if (!mesh) return;
       const hair = recognize(mesh);
       meshes.set(hair.key, hair);
+      if (store.project.hair.style === 'imported') await needAssets();
       if (in3d) { drawPanel(); meshLive(); view3d?.fit(); }
     });
   }

@@ -12,10 +12,10 @@ export interface GlbOptions {
   materialName: string;
   alpha: 'mask' | 'blend';
   vertexColors: boolean;
-  /** PNG bytes to embed, or a file name to reference next to the GLB. */
-  baseColor: Uint8Array | string;
+  /** PNG bytes to embed, a file name to reference next to the GLB, or nothing. */
+  baseColor: Uint8Array | string | null;
   /** Must be OpenGL (Y up), as the glTF format requires. */
-  normal: Uint8Array | string;
+  normal: Uint8Array | string | null;
 }
 
 export const ALPHA_CUTOFF = 0.35;
@@ -89,7 +89,8 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
     meshes.push({ name, primitives: s.parts.map((p, i) => ({ attributes, indices: accessor(p.indices, 'SCALAR', 1, 34963), material: i + 1 })) });
     nodes.push({ name, mesh: cards.length, translation: [0, 0, 0] });
   }
-  const images = [image(o.baseColor, `${o.materialName}_BaseColor`), image(o.normal, `${o.materialName}_Normal`)];
+  const textured = o.baseColor !== null && o.normal !== null;
+  const images = textured ? [image(o.baseColor!, `${o.materialName}_BaseColor`), image(o.normal!, `${o.materialName}_Normal`)] : [];
   const json = {
     asset: { version: '2.0', generator: 'HairCards' },
     scene: 0,
@@ -100,14 +101,16 @@ export function writeGlb(cards: GlbCard[], o: GlbOptions): Uint8Array<ArrayBuffe
       name: o.materialName,
       doubleSided: true,
       ...(o.alpha === 'mask' ? { alphaMode: 'MASK', alphaCutoff: ALPHA_CUTOFF } : { alphaMode: 'BLEND' }),
-      pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.5 },
-      normalTexture: { index: 1 },
+      pbrMetallicRoughness: { ...(textured ? { baseColorTexture: { index: 0 } } : {}), metallicFactor: 0, roughnessFactor: 0.5 },
+      ...(textured ? { normalTexture: { index: 1 } } : {}),
     }, ...(o.solid?.parts ?? []).map((p) => ({
       name: p.material, pbrMetallicRoughness: { baseColorFactor: [...p.color, 1], metallicFactor: 0, roughnessFactor: 0.8 },
     }))],
-    textures: [{ source: 0, sampler: 0 }, { source: 1, sampler: 0 }],
-    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }],
-    images, accessors, bufferViews: views, buffers: [{ byteLength: size }],
+    ...(textured ? {
+      textures: [{ source: 0, sampler: 0 }, { source: 1, sampler: 0 }],
+      samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }], images,
+    } : {}),
+    accessors, bufferViews: views, buffers: [{ byteLength: size }],
   };
 
   const text = new TextEncoder().encode(JSON.stringify(json));

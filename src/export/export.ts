@@ -72,7 +72,7 @@ function headSolid(p: Project, { head }: HairAssets): GlbSolid {
   };
 }
 
-function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairAssets | null, imported: ImportedHair | null, only?: Set<number>): Bytes {
+function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairAssets | null, imported: ImportedHair | null, only?: Set<number>, textures = true): Bytes {
   p.hair.style = exportStyle(p);
   renderer.setProject(p);
   const own = p.hair.style === 'imported';
@@ -83,6 +83,7 @@ function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairA
   const styled = style !== 'cards';
   const [color, normal] = glbJobs(p).map((j) => j.file);
   const embed = p.mesh.embedTextures;
+  const texture = (f: string) => (textures ? (embed ? files[f] : f) : null);
   const objects = styled
     ? [{ name: { custom: 'Hair', female: 'Hair_Female', male: 'Hair_Male', imported: imported?.mesh.name || 'Hair' }[style], mesh: mergeMeshes(pieces.map((x) => x.mesh)), x: 0 }]
     : pieces.map(({ index, mesh, x }) => ({ name: p.cards[index].name, mesh, x }));
@@ -91,8 +92,8 @@ function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairA
     materialName: p.prefix.replace(/^T_/, 'M_'),
     alpha: p.mesh.alpha,
     vertexColors: p.mesh.vertexColors,
-    baseColor: embed ? files[color] : color,
-    normal: embed ? files[normal] : normal,
+    baseColor: texture(color),
+    normal: texture(normal),
   });
 }
 
@@ -113,21 +114,29 @@ export async function exportZip(renderer: HairRenderer, project: Project, assets
   return zipSync(files, { level: 0 }) as Bytes;
 }
 
-/** What Blender needs to put the design on a mesh it already has. */
-export async function texturesAndUvs(renderer: HairRenderer, project: Project, imported: ImportedHair, onProgress: Progress) {
+/** What the add-on needs: new UVs for a mesh that came from Blender, or else the hair in a GLB without textures. */
+export interface BlenderDesign { kind: 'uvs' | 'glb'; material: string; maps: MapName[]; parts: Bytes[] }
+export async function forBlender(renderer: HairRenderer, project: Project, assets: HairAssets | null, imported: ImportedHair | null, onlyUvs: boolean, only: Set<number> | undefined, onProgress: Progress): Promise<BlenderDesign> {
   const p = structuredClone(project);
-  const jobs = glbJobs(p);
+  const maps = p.extraMaps.blender;
+  const jobs = [...glbJobs(p), ...maps.map((map) => ({ file: `extra_${map}`, map, directx: false }))];
   const files = await renderMaps(renderer, p, jobs, onProgress);
   renderer.setProject(p);
-  return { material: p.prefix.replace(/^T_/, 'M_'), uvs: importedUvs(imported, p, renderer.meshRects()), color: files[jobs[0].file], normal: files[jobs[1].file] };
+  const first = onlyUvs ? new Uint8Array(importedUvs(imported!, p, renderer.meshRects()).buffer) : makeGlb(renderer, p, files, assets, imported, only, false);
+  return { kind: onlyUvs ? 'uvs' : 'glb', material: p.prefix.replace(/^T_/, 'M_'), maps, parts: [first, ...jobs.map((j) => files[j.file])] };
 }
 
-/** A single GLB, or a ZIP with the GLB and its two textures when they are kept separate. */
+/** A single GLB, or a ZIP when its textures are kept separate or other maps go with it. */
 export async function exportGlb(renderer: HairRenderer, project: Project, assets: HairAssets | null, imported: ImportedHair | null, only: Set<number> | undefined, onProgress: Progress): Promise<{ data: Bytes; name: string }> {
   const p = structuredClone(project);
-  const files = await renderMaps(renderer, p, glbJobs(p), onProgress);
+  const own = glbJobs(p);
+  const extra: MapJob[] = p.extraMaps.glb.map((map) => ({ file: `${p.prefix}_${map}.png`, map, directx: p.normalFormat === 'directx' }));
+  const files = await renderMaps(renderer, p, [...own, ...extra], onProgress);
   const glb = makeGlb(renderer, p, files, assets, imported, only);
   const name = `${p.prefix}_Cards`;
-  if (p.mesh.embedTextures) return { data: glb, name: `${name}.glb` };
+  if (p.mesh.embedTextures) {
+    if (!extra.length) return { data: glb, name: `${name}.glb` };
+    for (const j of own) delete files[j.file];
+  }
   return { data: zipSync({ ...files, [`${name}.glb`]: glb }, { level: 0 }) as Bytes, name: `${name}.zip` };
 }

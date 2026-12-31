@@ -13,7 +13,7 @@ Make hair for your game characters without leaving the browser. HairCards genera
 
 1. Pick a card on the left and move the sliders on the right. Select several to edit them together.
 2. Press **3D** for an empty head. Fill an area with **Surface**, add single strips with **Draw**, or choose **Female** or **Male** from the list.
-3. Press **Export ZIP** for the textures, or **Export > Export all** for the GLB.
+3. Press **Export** and choose where it goes: **Blender**, a **GLB file** or **only the textures** in a ZIP.
 
 Already have hair? **Import hair** gives it your cards. See [Hair made elsewhere](#hair-made-elsewhere).
 
@@ -64,13 +64,19 @@ HairCards can put your textures on hair cards that you made or downloaded. It fi
 
 **With the Blender add-on** (Blender 4.2 or newer; tested in 5.2). Your mesh keeps its quads, weights, rig and old UVs.
 
-1. In the page, open **Export** and press **Download the add-on**. In Blender, use **Edit > Preferences > Get Extensions > Install from Disk**.
+1. In the page, open **Export** and press **Download the add-on**. Drag the ZIP into the Blender window, or use **Edit > Preferences > Get Extensions > Install from Disk**. Do the same to update it.
 2. Select the hair and press **Send to HairCards** in the **HairCards** tab of the sidebar (N).
-3. Adjust it in the page and press **Send to Blender**. The hair gets a new UV map and material. **Restore Original** puts the old ones back.
+3. Adjust it in the page and press **Export > Send to Blender**. The hair gets a new UV map and material. **Restore Original** puts the old ones back.
+
+To send hair made in the page, press **Open HairCards** in the same panel. It arrives as a new object, and sending it again replaces its mesh.
+
+The material uses Dithered transparency, so the layers of hair are sorted correctly in EEVEE. A node group called *Hair shine* adds the band of light of real hair; set *Shine* to 0 to turn it off. It is only for Blender and is not part of the textures. To export from Blender as glTF or FBX, connect the color texture straight to Base Color first.
 
 The add-on talks to the page only inside your computer. The browser may ask for permission to do so; Safari does not allow it.
 
 **With a GLB**, press **Import hair** and export it again as GLB. Quads become triangles, and the rig and weights are not kept.
+
+The head is placed from the roots of the hair, and you can change its size and place. It is only a reference and is not exported with imported hair. Hair that starts low on the head, such as the nape, skips the dark root of its card so it does not show as a dark patch; **Low root shade** brings the root back.
 
 It works best with cards that have their own place in the UVs. Without useful UVs, only loose parts can be told apart. The imported mesh stays in your browser and is not saved in the design file, so check that the license of the hair lets you use it.
 

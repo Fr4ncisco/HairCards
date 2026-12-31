@@ -5,8 +5,11 @@ import { describe, expect, it } from 'vitest';
 import { readGlb } from '../src/core/glbread';
 import { mergeMeshes } from '../src/core/hair';
 import { assembleImported, dealCards, importedUvs, recognize, similar, type ImportedMesh } from '../src/core/imported';
+import { fitHead } from '../src/core/headfit';
 import { columns } from '../src/core/layout';
-import { defaultProject, parseProject, type ImportedPiece } from '../src/core/project';
+import type { V3 } from '../src/core/mesh';
+import { parseSkull } from '../src/core/skull';
+import { defaultProject, newImported, parseProject, type ImportedPiece } from '../src/core/project';
 import { writeGlb } from '../src/export/glb';
 import { addonZip, pack, unpack } from '../src/ui/blender';
 
@@ -35,7 +38,7 @@ const three = (uvs = true) => hair([{ x: 0, width: 0.05, u: [0, 0.4] }, { x: 0.0
 const project = (pieces: Partial<ImportedPiece>[] = []) => {
   const p = defaultProject();
   p.hair.style = 'imported';
-  p.imported = { key: 'k', name: 'Hair', shuffle: 1, pieces: pieces.map((x) => ({ id: 0, card: 'auto', flip: false, mirror: false, width: 100, shift: 50, ...x })) };
+  p.imported = { ...newImported('k', 'Hair'), pieces: pieces.map((x) => ({ id: 0, card: 'auto', flip: false, mirror: false, width: 100, shift: 50, ...x })) };
   return p;
 };
 /** Values of a piece at its corners, by height. */
@@ -93,8 +96,10 @@ describe('imported hair', () => {
 
   it('swaps root and tip, and mirrors, only the chosen piece', () => {
     const h = recognize(three());
-    const plain = importedUvs(h, project(), columns(project()));
-    const p = project([{ id: 0, flip: true, mirror: true }]);
+    // with the whole root, or turning a piece would also change where its card starts
+    const whole = (pieces: Parameters<typeof project>[0] = []) => { const p = project(pieces); p.imported!.rootShade = 100; return p; };
+    const plain = importedUvs(h, whole(), columns(whole()));
+    const p = whole([{ id: 0, flip: true, mirror: true }]);
     const turned = importedUvs(h, p, columns(p));
     const [before, after] = [ends(h, 0, plain), ends(h, 0, turned)];
     expect(after[0][0]).toBeCloseTo(before[1][0]);
@@ -154,5 +159,62 @@ describe('Blender link', () => {
     expect(Object.keys(files).sort()).toEqual(['__init__.py', 'blender_manifest.toml']);
     expect(strFromU8(files['__init__.py'])).toBe(readFileSync('blender/haircards_bridge/__init__.py', 'utf8'));
     expect(strFromU8(unzipSync(addonZip('http://localhost:5187/'))['__init__.py'])).toContain('PAGE = "http://localhost:5187/"');
+  });
+});
+
+describe('head and low roots', () => {
+  const file = readFileSync('src/assets/skull.bin');
+  const skull = parseSkull(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer);
+
+  it('finds the head inside hair of any size and place', () => {
+    // hair that grows from the scalp and hangs out of it, in metres
+    const strips: V3[][] = [];
+    for (let a = 0; a < 24; a++) for (const up of [0.35, 0.7, 1.1]) {
+      const way: V3 = [Math.sin((a / 24) * 2 * Math.PI) * Math.cos(up), Math.sin(up), Math.cos((a / 24) * 2 * Math.PI) * Math.cos(up)];
+      let d = 4;
+      while (skull.distance([way[0] * d, way[1] * d + 3, way[2] * d]) < 0.2) d += 0.1;
+      strips.push(Array.from({ length: 5 }, (_, i): V3 => [way[0] * (d + i * 0.8), way[1] * (d + i * 0.8) + 3 - i * 0.4, way[2] * (d + i * 0.8)]));
+    }
+    const all = strips.flat();
+    for (const [scale, offset] of [[1, [0, 1.6, 0]], [1.3, [0.5, 0, -2]]] as [number, V3][]) {
+      const fit = fitHead({
+        mesh: { positions: new Float32Array(all.flatMap((p) => p.map((v, k) => (v / 100) * scale + offset[k]))), corners: Uint32Array.from(all.keys()) } as ImportedMesh,
+        along: new Float32Array(all.flatMap((_, i) => [0.5, (i % 5) / 4])),
+      }, skull);
+      expect(fit.scale / scale).toBeGreaterThan(0.93);
+      expect(fit.scale / scale).toBeLessThan(1.07);
+      fit.offset.forEach((v, k) => expect(Math.abs(v - offset[k])).toBeLessThan(0.012 * scale));
+    }
+  });
+
+  it('skips the dark root only on pieces that start low', () => {
+    const m = three();
+    // the second strip starts where the others end
+    for (let v = 27; v < 54; v++) m.positions[v * 3 + 1] -= 0.2;
+    const h = recognize(m);
+    expect(h.pieces[0].low[0]).toBeLessThan(0.05);
+    expect(h.pieces[1].low[0]).toBeGreaterThan(0.45);
+    const at = (shade: number, id: number, flip = false) => {
+      const p = project(flip ? [{ id, flip }] : []);
+      p.imported!.rootShade = shade;
+      return Math.min(...h.pieces[id].faces.flatMap((f) => [...importedUvs(h, p, columns(p)).subarray(h.starts[f] * 2, h.starts[f] * 2 + 8)].filter((_, i) => i % 2)));
+    };
+    expect(at(0, 0)).toBeCloseTo(at(100, 0));
+    expect(at(0, 1)).toBeGreaterThan(at(100, 1) + 0.2);
+    expect(at(0, 1, true)).toBeGreaterThan(at(0, 1) - 0.01);
+  });
+
+  it('keeps the place of the head and the extra maps within limits', () => {
+    const raw = { ...project(), extraMaps: { blender: ['AO', 'BaseColor', 'x'], glb: 3 }, imported: { key: 'k', head: { size: 999, up: 'a' }, rootShade: -4 } };
+    const p = parseProject(JSON.parse(JSON.stringify(raw)));
+    expect(p.extraMaps).toEqual({ blender: ['AO'], glb: [] });
+    expect(p.imported).toMatchObject({ rootShade: 0, head: { size: 200, up: 0, forward: 0, turn: 0 } });
+  });
+
+  it('writes a GLB without textures for Blender', async () => {
+    const mesh = mergeMeshes(assembleImported(recognize(three()), project(), columns(project())).map((x) => x.mesh));
+    const report = await validateBytes(writeGlb([{ name: 'Hair', mesh, x: 0 }], { materialName: 'M', alpha: 'mask', vertexColors: false, baseColor: null, normal: null }));
+    expect(report.issues.numErrors).toBe(0);
+    expect(report.info.resources ?? []).not.toContainEqual(expect.objectContaining({ mimeType: 'image/png' }));
   });
 });

@@ -28,6 +28,8 @@ export interface Found {
   level: 0 | 1 | 2;
   /** Centre and size of its place across the original texture. */
   from: [number, number];
+  /** How low its root and its tip are: 0 at the top of the hair, 1 at the bottom. */
+  low: [number, number];
 }
 export interface ImportedHair {
   mesh: ImportedMesh;
@@ -198,9 +200,15 @@ export function recognize(mesh: ImportedMesh): ImportedHair {
     level[i] = covered < total * 0.65 ? 0 : covered < total * 0.92 ? 1 : 2;
     covered += areas[i];
   }
+  const [bottom, top] = box[1];
+  const low = ends.map(({ cs }) => [0, 1].map((end) => {
+    let [sum, n] = [0, 0];
+    for (const c of cs) if (Math.abs(along[c * 2 + 1] - end) < 0.12) { sum += at(c)[1]; n++; }
+    return n ? (top - sum / n) / (top - bottom || 1) : 0;
+  }) as [number, number]);
   return {
     mesh, key: meshKey(mesh), along, starts, centre, size,
-    pieces: groups.map((faces, i) => ({ faces, length: ends[i].length, width: widths[i], level: level[i], from: from[i] })),
+    pieces: groups.map((faces, i) => ({ faces, length: ends[i].length, width: widths[i], level: level[i], from: from[i], low: low[i] })),
   };
 }
 
@@ -286,12 +294,19 @@ export function dealCards(hair: ImportedHair, project: Project): number[] {
   });
 }
 
+/**
+ * Part of the card, from its root, that a piece leaves out. The root of the texture is dark. On pieces that start
+ * far below the crown it would show as a dark patch in the middle of the hair.
+ */
+export const skipRoot = (low: number, shade: number) => Math.min(0.45, Math.max(0, (low - 0.12) / 0.88)) * (1 - shade / 100);
+
 /** Turns the place on a piece into a place in the texture, V downwards from 0 to 1. */
-function mapping(piece: Found, set: ImportedPiece | undefined, card: Card, rect: CardRect, height: number): (s: number, t: number) => [number, number] {
+function mapping(piece: Found, set: ImportedPiece | undefined, card: Card, rect: CardRect, height: number, shade: number): (s: number, t: number) => [number, number] {
   const { flip, mirror, width, shift } = { ...IMPORT_DEFAULTS, ...set };
   // as in the hairstyles: short pieces show the lower part, so strands are not squashed too much
   const share = card.rootVar ? 1 : Math.min(1, Math.max(0.55, (piece.length / piece.width) * ((rect.x1 - rect.x0) / (rect.y1 - rect.y0))));
-  const top = rect.y1 - share * (rect.y1 - rect.y0);
+  // cards with uneven roots are left whole, as cutting them would leave a straight root
+  const top = rect.y1 - share * (1 - (card.rootVar ? 0 : skipRoot(piece.low[flip ? 1 : 0], shade))) * (rect.y1 - rect.y0);
   const part = width / 100;
   const left = (1 - part) * (shift / 100);
   return (s, t) => [
@@ -303,7 +318,7 @@ function mapping(piece: Found, set: ImportedPiece | undefined, card: Card, rect:
 function mappings(hair: ImportedHair, project: Project, rects: CardRect[]) {
   const own = new Map(project.imported?.pieces.map((p) => [p.id, p]));
   const dealt = dealCards(hair, project);
-  return hair.pieces.map((piece, i) => ({ index: dealt[i], flip: !!own.get(i)?.flip, map: mapping(piece, own.get(i), project.cards[dealt[i]], rects[dealt[i]], atlasHeight(project)) }));
+  return hair.pieces.map((piece, i) => ({ index: dealt[i], flip: !!own.get(i)?.flip, map: mapping(piece, own.get(i), project.cards[dealt[i]], rects[dealt[i]], atlasHeight(project), project.imported?.rootShade ?? 0) }));
 }
 
 /** New UVs, two values per corner of the original mesh. */

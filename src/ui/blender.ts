@@ -2,11 +2,23 @@ import { zipSync, strToU8 } from 'fflate';
 import addon from '../../blender/haircards_bridge/__init__.py?raw';
 import manifest from '../../blender/haircards_bridge/blender_manifest.toml?raw';
 import type { ImportedMesh } from '../core/imported';
+import type { BlenderDesign } from '../export/export';
+import { t } from './i18n';
 
 /** Where the add-on listens, on this computer. */
 export interface Link { port: number; token: string }
 const KEY = 'haircards.blender';
+const MESH = 'haircards.blender.mesh';
 const MAGIC = 'HCRD';
+
+/** Whether a mesh is the one Blender sent. With `note`, remembers that it is. */
+export function cameFromBlender(key: string | undefined, note = false): boolean {
+  if (!key) return false;
+  try {
+    if (note) sessionStorage.setItem(MESH, key);
+    return sessionStorage.getItem(MESH) === key;
+  } catch { return false; }
+}
 
 /** Reads the address the add-on opened the page with, and takes it out of the address bar. */
 export function findLink(): { link: Link | null; fresh: boolean } {
@@ -14,6 +26,7 @@ export function findLink(): { link: Link | null; fresh: boolean } {
   try {
     if (found) {
       history.replaceState(null, '', location.pathname + location.search);
+      sessionStorage.removeItem(MESH);
       sessionStorage.setItem(KEY, `${found[1]}.${found[2]}`);
     }
     const [port, token] = (found ? [found[1], found[2]] : sessionStorage.getItem(KEY)?.split('.') ?? []);
@@ -48,12 +61,15 @@ async function call({ port, token }: Link, path: string, body?: Uint8Array<Array
   try {
     r = await fetch(`http://127.0.0.1:${port}/${path}`, { method: body ? 'POST' : 'GET', headers: { 'X-HairCards': token }, body, cache: 'no-store' });
   } catch { throw new Error('Blender does not answer. Keep it open and allow this page to reach apps on your computer.'); }
+  if (r.status === 400) throw new Error(t('oldAddon'));
   if (!r.ok) throw new Error((await r.text()).slice(0, 200) || `HTTP ${r.status}`);
   return r;
 }
 
-export async function meshFromBlender(link: Link): Promise<ImportedMesh> {
+/** The hair Blender sent, or null when it only opened the page. */
+export async function meshFromBlender(link: Link): Promise<ImportedMesh | null> {
   const { info, parts } = unpack(await (await call(link, 'mesh')).arrayBuffer());
+  if (!parts.length) return null;
   const [positions, sizes, corners, uvs, normals] = parts;
   return {
     name: String(info.name), positions: new Float32Array(positions), sizes: new Uint32Array(sizes), corners: new Uint32Array(corners),
@@ -61,8 +77,8 @@ export async function meshFromBlender(link: Link): Promise<ImportedMesh> {
   };
 }
 
-export async function sendToBlender(link: Link, info: { material: string; alpha: 'mask' | 'blend'; cutoff: number }, uvs: Float32Array<ArrayBuffer>, color: Uint8Array, normal: Uint8Array): Promise<string> {
-  return (await call(link, 'apply', pack(info, [new Uint8Array(uvs.buffer), color, normal]))).text();
+export async function sendToBlender(link: Link, look: { alpha: 'mask' | 'blend'; cutoff: number }, { kind, material, maps, parts }: BlenderDesign): Promise<string> {
+  return (await call(link, 'apply', pack({ kind, material, maps, ...look }, parts))).text();
 }
 
 const PAGE = 'https://fr4ncisco.github.io/HairCards/';

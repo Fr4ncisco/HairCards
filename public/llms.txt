@@ -11,7 +11,7 @@
 - Exports PNG maps from 512 to 4096 pixels: BaseColor (with alpha), Alpha, Normal (DirectX or OpenGL), Depth, AO, Root, ID, Flow and a Packed map with a source of your choice per channel.
 - Turns the cards into meshes with bend, twist, pointed tips and crossed planes, and previews them in 3D.
 - Starts with an empty mannequin head to draw hair on, includes two hairstyles, female and male, and lets you choose which cards each part of the head uses.
-- Puts these textures on hair cards made in another program: it opens a GLB, or takes the mesh from Blender with an add-on, makes new UVs and sends them back. The shape does not change.
+- Puts these textures on hair cards made in another program: it opens a GLB, or takes the mesh from Blender with an add-on, makes new UVs and sends them back. The shape does not change. The add-on also receives hair made in the page.
 - Exports GLB in metres, with textures and tangents.
 
 ## What it does not do
@@ -25,7 +25,7 @@
 1. Open the app and pick a card in the list on the left.
 2. Change it in the Card, Mesh and Color tabs on the right. Select several cards to edit them together.
 3. Press 3D for the head. Draw hair on it, choose a hairstyle from the list, or press Cards to see the loose cards.
-4. Press Export ZIP for the textures, or Export > Export all for the GLB.
+4. Press Export and choose where it goes: Blender (with the add-on), a GLB file, or only the textures in a ZIP.
 
 An assistant can also write a design as a JSON file. The user loads it with the Open button.
 
@@ -48,7 +48,7 @@ Only `cards` is required, with at least one card. Missing values use the default
 }
 ```
 
-Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "custom" (the default, a head that starts empty), "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `hair.front`, `hair.top`, `hair.sides` and `hair.back` choose the cards of each part of the head: "auto", "dense", "medium", "sparse", "random" or "card:" plus a card name, such as "card:Dense". The female style has no top zone. `hair.shuffle` is the seed for "random". `edits` and `surfaces` hold the strips and surfaces the user made by hand in the 3D view for each hairstyle; leave them out when you write a design. `imported` holds the choices made over an imported mesh; leave it out too. `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
+Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "custom" (the default, a head that starts empty), "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `hair.front`, `hair.top`, `hair.sides` and `hair.back` choose the cards of each part of the head: "auto", "dense", "medium", "sparse", "random" or "card:" plus a card name, such as "card:Dense". The female style has no top zone. `hair.shuffle` is the seed for "random". `edits` and `surfaces` hold the strips and surfaces the user made by hand in the 3D view for each hairstyle; leave them out when you write a design. `imported` holds the choices made over an imported mesh; leave it out too. `extraMaps.blender` and `extraMaps.glb` list the maps to add to BaseColor and Normal in those exports, such as ["AO"]. `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
 
 ### Card values
 

@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import secrets
 import struct
 import tempfile
@@ -27,6 +28,10 @@ OLD_UV = "haircards_uv"
 OLD_COUNT = "haircards_slots"
 OLD_SLOT = "haircards_slot_"
 TAG = "haircards"
+OBJECT_TAG = "haircards_object"
+SHINE = "HairCards Shine"
+# Goes up when the nodes the add-on makes change, to bring older materials up to date once
+LOOK = 2
 
 
 # --- Messages: header, JSON and binary parts, each one starting at a multiple of 4
@@ -131,7 +136,67 @@ def load_image(name, data, is_color):
     return image
 
 
-def hair_material(name, alpha, cutoff, color, normal):
+def shine_group():
+    """A band of light across the strands that moves with the viewer, as real hair has. Only for looking at it in
+    Blender: it adds no textures, and Shine at 0 turns it off."""
+    group = bpy.data.node_groups.get(SHINE)
+    if group:
+        return group
+    group = bpy.data.node_groups.new(SHINE, "ShaderNodeTree")
+    for name, kind, value in (("Color", "Color", (0.2, 0.12, 0.08, 1)), ("Shine", "Float", 0.35), ("Width", "Float", 14.0), ("Height", "Float", 0.45)):
+        group.interface.new_socket(name, in_out="INPUT", socket_type="NodeSocket" + kind).default_value = value
+    group.interface.new_socket("Color", in_out="OUTPUT", socket_type="NodeSocketColor")
+    nodes, links = group.nodes, group.links
+    enter, leave = nodes.new("NodeGroupInput"), nodes.new("NodeGroupOutput")
+    enter.location, leave.location = (-1300, 0), (900, 0)
+    at = [-1100]
+
+    def node(kind, operation, *values, out=0):
+        n = nodes.new(kind)
+        n.operation = operation
+        n.location = (at[0], -250)
+        at[0] += 160
+        for i, v in enumerate(values):
+            if isinstance(v, bpy.types.NodeSocket):
+                links.new(v, n.inputs[i])
+            elif v is not None:
+                n.inputs[i].default_value = v
+        return n.outputs[out]
+
+    def vector(operation, *values, out=0):
+        return node("ShaderNodeVectorMath", operation, *values, out=out)
+
+    def number(operation, *values):
+        return node("ShaderNodeMath", operation, *values)
+
+    side = nodes.new("ShaderNodeTangent")
+    side.direction_type, side.uv_map, side.location = "UV_MAP", UV_NAME, (-1300, -250)
+    view = nodes.new("ShaderNodeNewGeometry")
+    view.location = (-1300, -450)
+    tone = nodes.new("ShaderNodeRGBToBW")
+    tone.location = (-1300, -700)
+    links.new(enter.outputs["Color"], tone.inputs[0])
+
+    strand = vector("NORMALIZE", vector("CROSS_PRODUCT", view.outputs["Normal"], side.outputs[0]))
+    up = nodes.new("ShaderNodeCombineXYZ")
+    up.location = (-1100, 150)
+    links.new(enter.outputs["Height"], up.inputs[2])
+    light = vector("NORMALIZE", vector("ADD", view.outputs["Incoming"], up.outputs[0]))
+    # lighter strands catch the light a little higher, which breaks the band into strands
+    shift = number("MULTIPLY", number("SUBTRACT", number("DIVIDE", tone.outputs[0], number("ADD", tone.outputs[0], 0.12)), 0.4), 0.35)
+    off = number("ADD", number("ABSOLUTE", vector("DOT_PRODUCT", strand, light, out=1)), shift)
+    band = number("POWER", number("SUBTRACT", 1.0, number("MINIMUM", number("MULTIPLY", off, off), 1.0)), enter.outputs["Width"])
+    gain = nodes.new("ShaderNodeVectorMath")
+    gain.operation, gain.location = "SCALE", (500, 100)
+    links.new(vector("ADD", vector("MULTIPLY", enter.outputs["Color"], (2.0, 2.0, 2.0)), (0.02, 0.02, 0.02)), gain.inputs[0])
+    # the inside of the hair gets no light, and a band there would show where each card starts
+    outside = number("SUBTRACT", 1.0, view.outputs["Backfacing"])
+    links.new(number("MULTIPLY", number("MULTIPLY", band, outside), enter.outputs["Shine"]), gain.inputs["Scale"])
+    links.new(vector("ADD", enter.outputs["Color"], gain.outputs[0]), leave.inputs["Color"])
+    return group
+
+
+def hair_material(name, alpha, cutoff, color, normal, extras):
     """The material of the design. Nodes added by hand stay when it is sent again."""
     mat = next((m for m in bpy.data.materials if m.get(TAG) == name), None)
     if mat is None:
@@ -164,18 +229,29 @@ def hair_material(name, alpha, cutoff, color, normal):
     cut.operation = "GREATER_THAN"
     cut.inputs[1].default_value = cutoff
     if fresh:
-        shader.inputs["Roughness"].default_value = 0.5
         links.new(shader.outputs["BSDF"], out.inputs["Surface"])
         links.new(uv.outputs["UV"], base.inputs["Vector"])
         links.new(uv.outputs["UV"], bump.inputs["Vector"])
-        links.new(base.outputs["Color"], shader.inputs["Base Color"])
         links.new(base.outputs["Alpha"], cut.inputs[0])
         links.new(bump.outputs["Color"], turn.inputs["Color"])
         links.new(turn.outputs["Normal"], shader.inputs["Normal"])
-    mask = alpha != "blend"
-    links.new(cut.outputs[0] if mask else base.outputs["Alpha"], shader.inputs["Alpha"])
+    if mat.get("haircards_look", 1 if not fresh else 0) < LOOK:
+        shader.inputs["Roughness"].default_value = 0.5
+        shader.inputs["Specular IOR Level"].default_value = 0.15
+        color_in = shader.inputs["Base Color"]
+        if not color_in.is_linked or color_in.links[0].from_node == base:
+            shine = node("ShaderNodeGroup", "shine", -300, 250)
+            shine.node_tree, shine.label = shine_group(), "Hair shine"
+            links.new(base.outputs["Color"], shine.inputs["Color"])
+            links.new(shine.outputs[0], color_in)
+        mat["haircards_look"] = LOOK
+    for i, (key, image) in enumerate(extras):
+        extra = node("ShaderNodeTexImage", "map_" + key, -1300, 300 - i * 300)
+        extra.image, extra.label, extra.hide = image, key, True
+    links.new(cut.outputs[0] if alpha != "blend" else base.outputs["Alpha"], shader.inputs["Alpha"])
+    # Blended does not sort the layers of the hair, so far strands show over near ones. Dithered also keeps soft edges.
     if hasattr(mat, "surface_render_method"):
-        mat.surface_render_method = "DITHERED" if mask else "BLENDED"
+        mat.surface_render_method = "DITHERED"
     mat.use_backface_culling = False
     return mat
 
@@ -186,7 +262,77 @@ def topology(mesh):
     return corners.tobytes()
 
 
+def new_look(info, parts):
+    """Material of the design with its images, from the parts after the first one."""
+    name = str(info.get("material") or "M_Hair")[:50]
+    maps = [re.sub(r"\W", "", str(m))[:20] for m in info.get("maps", [])]
+    if len(maps) != len(parts) - 3:
+        raise ValueError("Incomplete data")
+    color, normal = load_image(f"{name}_BaseColor", parts[1], True), load_image(f"{name}_Normal", parts[2], False)
+    extras = [(m, load_image(f"{name}_{m}", data, False)) for m, data in zip(maps, parts[3:])]
+    return hair_material(name, info.get("alpha"), float(info.get("cutoff", 0.35)), color, normal, extras)
+
+
+def add_hair(info, parts):
+    """Hair made in the page. Sent again, it takes the place of the same hair in the scene."""
+    if bpy.context.mode != "OBJECT":
+        raise ValueError("Leave Edit Mode in Blender and send it again.")
+    path = os.path.join(tempfile.gettempdir(), f"haircards_{secrets.token_hex(8)}.glb")
+    before = set(bpy.data.objects)
+    old_materials = set(bpy.data.materials)
+    try:
+        with open(path, "wb") as f:
+            f.write(parts[0])
+        bpy.ops.import_scene.gltf(filepath=path)
+    except AttributeError:
+        raise ValueError("Turn on the glTF 2.0 add-on that comes with Blender.") from None
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    added = [o for o in bpy.data.objects if o not in before]
+    mat = new_look(info, parts)
+    plain = str(info.get("material") or "M_Hair")
+    scene = set(bpy.context.scene.objects)
+    result = []
+    for obj in added:
+        if obj.type != "MESH":
+            continue
+        name = re.sub(r"\.\d{3}$", "", obj.name)
+        for i, slot in enumerate(obj.data.materials):
+            if slot and re.sub(r"\.\d{3}$", "", slot.name) == plain:
+                obj.data.materials[i] = mat
+                if obj.data.uv_layers:
+                    obj.data.uv_layers[0].name = UV_NAME
+        same = next((o for o in before if o in scene and o.type == "MESH" and o.get(OBJECT_TAG) == name), None)
+        if same:
+            # place, modifiers and collections of the object stay
+            previous, same.data = same.data, obj.data
+            bpy.data.objects.remove(obj)
+            if not previous.users:
+                bpy.data.meshes.remove(previous)
+            obj = same
+        obj[OBJECT_TAG] = name
+        result.append(obj.name)
+    known = {m[OBJECT_TAG]: m for m in old_materials if OBJECT_TAG in m}
+    for m in set(bpy.data.materials) - old_materials - {mat}:
+        name = re.sub(r"\.\d{3}$", "", m.name)
+        if name == plain:
+            bpy.data.materials.remove(m)
+            continue
+        old = known.get(name)
+        if old:  # the head again, maybe with other colours
+            old.user_remap(m)
+            bpy.data.materials.remove(old)
+            m.name = name
+        m[OBJECT_TAG] = name
+    if mat not in old_materials:
+        mat.name = plain  # the imported one had the name until now
+    return ", ".join(result)
+
+
 def apply_design(targets, info, parts):
+    if info.get("kind") == "glb":
+        return add_hair(info, parts)
     uvs = np.frombuffer(parts[0], "<f4").copy()
     if not np.isfinite(uvs).all():
         raise ValueError("The new UVs are not valid.")
@@ -206,9 +352,7 @@ def apply_design(targets, info, parts):
     if sum(len(o.data.loops) for o in objects) * 2 != len(uvs):
         raise ValueError("The hair in the page is not the one that was sent. Send it again.")
 
-    name = str(info.get("material") or "M_Hair")[:50]
-    color, normal = load_image(f"{name}_BaseColor", parts[1], True), load_image(f"{name}_Normal", parts[2], False)
-    mat = hair_material(name, info.get("alpha"), float(info.get("cutoff", 0.35)), color, normal)
+    mat = new_look(info, parts)
     at = 0
     for obj in objects:
         mesh = obj.data
@@ -317,7 +461,7 @@ def make_handler(bridge):
                 return
             try:
                 info, parts = unpack(self.rfile.read(int(size)))
-                if len(parts) != 3:
+                if not 3 <= len(parts) <= 16:
                     raise ValueError("Unexpected data")
             except (ValueError, KeyError, TypeError, struct.error):
                 self.answer(400, "Unexpected data")
@@ -347,12 +491,13 @@ def run_jobs():
         if job.get("cancelled"):
             continue
         try:
-            job["text"] = apply_design(job["targets"], job["info"], job["parts"])
-            _bridge.last = "Updated: " + job["text"]
             windows = bpy.context.window_manager.windows
-            if windows:
-                with bpy.context.temp_override(window=windows[0]):
+            with bpy.context.temp_override(**({"window": windows[0]} if windows else {})):
+                job["text"] = apply_design(job["targets"], job["info"], job["parts"])
+                if windows:
                     bpy.ops.ed.undo_push(message="HairCards")
+            _bridge.last = "Updated: " + job["text"]
+            if windows:
                 for area in (a for w in windows for a in w.screen.areas):
                     area.tag_redraw()
         except Exception as e:  # one bad request must not stop the timer
@@ -380,9 +525,9 @@ def get_bridge(page):
 
 
 def offer(objects, page):
-    """Leaves the hair ready for the page. Gives the address to open."""
+    """Leaves the hair ready for the page. Gives the address to open. Without hair, the page can still send its own."""
     bridge = get_bridge(page)
-    message = build_message(objects)
+    message = build_message(objects) if objects else pack({"name": ""}, [])
     bridge.token = ""
     bridge.message = message
     bridge.targets = [{"name": o.name, "corners": topology(o.data)} for o in objects]
@@ -436,6 +581,21 @@ class HAIRCARDS_OT_send(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAIRCARDS_OT_open(bpy.types.Operator):
+    bl_idname = "haircards.open"
+    bl_label = "Open HairCards"
+    bl_description = "Open the page connected to this Blender, to make hair there and send it here"
+
+    def execute(self, context):
+        try:
+            url = offer([], page_address(context))
+        except (ValueError, OSError) as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        bpy.ops.wm.url_open(url=url)
+        return {"FINISHED"}
+
+
 class HAIRCARDS_OT_restore(bpy.types.Operator):
     bl_idname = "haircards.restore"
     bl_label = "Restore Original"
@@ -461,13 +621,14 @@ class HAIRCARDS_PT_panel(bpy.types.Panel):
 
     def draw(self, _context):
         col = self.layout.column()
-        col.operator(HAIRCARDS_OT_send.bl_idname, icon="URL")
+        col.operator(HAIRCARDS_OT_send.bl_idname, icon="EXPORT")
+        col.operator(HAIRCARDS_OT_open.bl_idname, icon="URL")
         col.operator(HAIRCARDS_OT_restore.bl_idname, icon="LOOP_BACK")
         if _bridge and _bridge.last:
             col.label(text=_bridge.last)
 
 
-classes = (HAIRCARDS_Preferences, HAIRCARDS_OT_send, HAIRCARDS_OT_restore, HAIRCARDS_PT_panel)
+classes = (HAIRCARDS_Preferences, HAIRCARDS_OT_send, HAIRCARDS_OT_open, HAIRCARDS_OT_restore, HAIRCARDS_PT_panel)
 
 
 def register():

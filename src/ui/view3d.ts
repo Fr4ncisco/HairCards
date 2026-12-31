@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { HeadMesh, Piece } from '../core/hair';
+import type { HeadFit } from '../core/headfit';
 import type { V3 } from '../core/mesh';
 import { onHead, type Project } from '../core/project';
 import type { Sight } from '../core/strips';
@@ -13,8 +14,8 @@ export type Shading = 'material' | 'wire' | 'uv';
 export interface StripView { strip: number | null; handles: V3[]; row: number; lines: V3[][]; gizmo: GizmoState | null; /** Dragging over the head draws. */ drawing: boolean }
 /** Change of a point since its drag started. Movement in centimetres, with the position of the camera. */
 export type PointChange = { kind: 'move'; move: V3; eye: V3 } | { kind: 'roll'; degrees: number } | { kind: 'width'; factor: number };
-/** Imported hair: where its middle is and how large it is, in metres, and its selected pieces. */
-export interface ImportView { centre: V3; size: number; picked: Set<number> }
+/** Imported hair: where its middle is and how large it is, in metres, where the head goes in it, and its selected pieces. */
+export interface ImportView { centre: V3; size: number; fit: HeadFit | null; picked: Set<number> }
 export interface StripEvents {
   onPiece(id: number | null, toggle: boolean): void;
   onStrip(id: number | null): void;
@@ -332,12 +333,12 @@ export class View3D {
     this.group.clear();
     this.bars.clear();
     this.setEdit(edit);
-    // imported hair may have any size and place, so it is brought to the middle
+    // imported hair may have any size and place, so it is brought to the head, or to the middle without one
     this.own = own;
-    const scale = own ? 0.3 / own.size : 1;
+    const scale = own ? (own.fit ? 1 / own.fit.scale : 0.3 / own.size) : 1;
     for (const g of [this.group, this.bars]) {
       g.scale.setScalar(scale);
-      g.position.set(...(own?.centre ?? [0, 0, 0])).multiplyScalar(-scale);
+      g.position.set(...(own?.fit?.offset ?? own?.centre ?? [0, 0, 0])).multiplyScalar(-scale);
     }
     const mask = project.mesh.alpha === 'mask';
     if (this.material.transparent === mask) {
@@ -348,7 +349,12 @@ export class View3D {
     this.material.depthWrite = mask;
 
     if (head && !this.head.children.length) this.addHead(head);
-    this.head.visible = onHead(project.hair.style) && project.hair.showHead;
+    this.head.visible = project.hair.showHead && (onHead(project.hair.style) || !!own?.fit);
+    const place = own && project.imported?.head;
+    this.head.scale.setScalar(place ? place.size / 100 : 1);
+    this.head.position.set(0, place ? place.up / 100 : 0, place ? place.forward / 100 : 0);
+    this.head.rotation.y = place ? (place.turn * Math.PI) / 180 : 0;
+    this.head.updateMatrixWorld(true);
     this.scalpMaterial.color.set(project.color.root);
     this.sun.castShadow = styled;
     pieces.forEach(({ index, strip, mesh: m, x }) => {
