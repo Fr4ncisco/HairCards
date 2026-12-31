@@ -13,7 +13,7 @@ import { fitHead, type HeadFit } from './core/headfit';
 import { readGlb } from './core/glbread';
 import { exportGlb, exportZip, forBlender, type Progress } from './export/export';
 import { ALPHA_CUTOFF } from './export/glb';
-import { addonZip, cameFromBlender, findLink, meshFromBlender, sendToBlender } from './ui/blender';
+import { addonLink, addonZip, cameFromBlender, findLink, meshFromBlender, sendToBlender } from './ui/blender';
 import { keepMesh, keptMesh } from './ui/meshstore';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -624,6 +624,11 @@ function start(): void {
       group(t(`s_${style}`), count, resetAll));
   }
 
+  /** Dropped on Blender, this link installs the add-on. */
+  const addonDrag = () => h('a', {
+    className: 'dragaddon', href: addonLink(new URL('.', location.href).href), draggable: true, title: t('h_dragAddon'),
+    onclick: (e: MouseEvent) => { e.preventDefault(); status.textContent = t('h_dragAddon'); },
+  }, t('dragAddon'));
   const addonButton = () => h('button', { className: 'wide', onclick: () => download(addonZip(location.origin + location.pathname), 'haircards_bridge.zip', 'application/zip') }, t('getAddon'));
 
   function drawImportPanel(): void {
@@ -863,7 +868,7 @@ function start(): void {
       ...(to === 'zip' ? [check('inZip')] : []),
       ...(to === 'zip' ? [] : [h('p', { className: 'note' }, uvs ? t('blenderNote') : `${t('willSend')}: ${t(`s_${exportStyle(p)}`)}${to === 'glb' && p.extraMaps.glb.length ? `. ${t('glbInZip')}` : ''}`)]),
       goButton,
-      ...(to === 'blender' ? [...(link ? [] : [h('p', { className: 'note' }, t('noLink'))]), h('p', { className: 'note' }, t('addonNote')), addonButton()] : []));
+      ...(to === 'blender' ? [...(link ? [] : [h('p', { className: 'note' }, t('noLink'))]), addonDrag(), h('p', { className: 'note' }, t('addonNote')), addonButton()] : []));
   }
 
   const backColor = h('input', { type: 'color', value: '#c8a58c', 'aria-label': t('custom') });

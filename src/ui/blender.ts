@@ -84,3 +84,7 @@ export async function sendToBlender(link: Link, look: { alpha: 'mask' | 'blend';
 const PAGE = 'https://fr4ncisco.github.io/HairCards/';
 /** The add-on as Blender installs it. It opens the page it was downloaded from. */
 export const addonZip = (page = PAGE) => zipSync({ '__init__.py': strToU8(addon.replace(`PAGE = "${PAGE}"`, () => `PAGE = ${JSON.stringify(page)}`)), 'blender_manifest.toml': strToU8(manifest) }) as Uint8Array<ArrayBuffer>;
+
+const VERSION = /^version = "(.+)"/m.exec(manifest)![1];
+/** Link that Blender installs when it is dragged into its window. It takes the updates from the same place. */
+export const addonLink = (page: string) => `${page}addon/haircards_bridge-${VERSION}.zip?repository=./index.json&blender_version_min=4.2.0`;
