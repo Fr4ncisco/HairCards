@@ -34,6 +34,21 @@ export function findLink(): { link: Link | null; fresh: boolean } {
   } catch { return { link: found ? { port: Number(found[1]), token: found[2] } : null, fresh: !!found }; }
 }
 
+/** Shares the connection between the tabs of this page, as Blender only opens one of them. `found` gets one from another tab. */
+export function shareLink(mine: () => Link | null, fresh: boolean, found: (link: Link) => void): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel(KEY);
+  const tell = () => { const link = mine(); if (link) channel.postMessage(link); };
+  channel.onmessage = ({ data }) => {
+    if (data === 'ask') { tell(); return; }
+    if (!Number.isInteger(data?.port) || typeof data.token !== 'string') return;
+    try { sessionStorage.setItem(KEY, `${data.port}.${data.token}`); } catch { /* this tab keeps it until it closes */ }
+    found({ port: data.port, token: data.token });
+  };
+  if (fresh) tell();
+  else if (!mine()) channel.postMessage('ask');
+}
+
 /** Header, JSON and binary parts in one message. Every part starts at a multiple of 4. */
 export function pack(info: object, parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const json = strToU8(JSON.stringify({ ...info, parts: parts.map((p) => p.byteLength) }));

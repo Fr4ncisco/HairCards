@@ -68,7 +68,7 @@ HairCards can put your textures on hair cards that you made or downloaded. It fi
 2. Select the hair and press **Send to HairCards** in the **HairCards** tab of the sidebar (N).
 3. Adjust it in the page and press **Export > Send to Blender**. The hair gets a new UV map and material. **Restore Original** puts the old ones back.
 
-To send hair made in the page, press **Open HairCards** in the same panel. It arrives as a new object, and sending it again replaces its mesh.
+To send hair made in the page, press **Open HairCards** in the same panel. It connects every open tab of the page with Blender. It arrives as a new object, and sending it again replaces its mesh.
 
 The material uses Dithered transparency, so the layers of hair are sorted correctly in EEVEE. A node group called *Hair shine* adds the band of light of real hair; set *Shine* to 0 to turn it off. It is only for Blender and is not part of the textures. To export from Blender as glTF or FBX, connect the color texture straight to Base Color first.
 

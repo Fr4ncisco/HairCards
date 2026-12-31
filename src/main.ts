@@ -13,7 +13,7 @@ import { fitHead, type HeadFit } from './core/headfit';
 import { readGlb } from './core/glbread';
 import { exportGlb, exportZip, forBlender, type Progress } from './export/export';
 import { ALPHA_CUTOFF } from './export/glb';
-import { addonLink, addonZip, cameFromBlender, findLink, meshFromBlender, sendToBlender } from './ui/blender';
+import { addonLink, addonZip, shareLink, cameFromBlender, findLink, meshFromBlender, sendToBlender } from './ui/blender';
 import { keepMesh, keptMesh } from './ui/meshstore';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -86,7 +86,8 @@ function start(): void {
   const imported = () => meshes.get(store.project.imported?.key ?? '') ?? null;
   /** Selected pieces of the imported hair. */
   let pieces = new Set<number>();
-  const { link, fresh } = findLink();
+  const { link: opened, fresh } = findLink();
+  let link = opened;
   /** Where the export goes. */
   type Target = 'blender' | 'glb' | 'zip';
   let target: Target = link ? 'blender' : 'glb';
@@ -629,6 +630,11 @@ function start(): void {
     className: 'dragaddon', href: addonLink(new URL('.', location.href).href), draggable: true, title: t('h_dragAddon'),
     onclick: (e: MouseEvent) => { e.preventDefault(); status.textContent = t('h_dragAddon'); },
   }, t('dragAddon'));
+  const addonRows = () => [addonDrag(), h('p', { className: 'note' }, t('addonNote')), addonButton()];
+  /** Takes the place of the button until Blender is connected. */
+  const connectSteps = () => h('div', { className: 'connect' },
+    h('h3', {}, t('notConnected')),
+    h('ol', {}, h('li', {}, t('step_install'), ...addonRows()), h('li', {}, t('step_panel')), h('li', {}, t('step_open'))));
   const addonButton = () => h('button', { className: 'wide', onclick: () => download(addonZip(location.origin + location.pathname), 'haircards_bridge.zip', 'application/zip') }, t('getAddon'));
 
   function drawImportPanel(): void {
@@ -854,7 +860,7 @@ function start(): void {
     });
     const picked = h('input', { type: 'checkbox', checked: exportPicked });
     picked.addEventListener('change', () => { exportPicked = picked.checked; });
-    goButton = h('button', { className: 'primary wide', disabled: busy || (to === 'blender' && !link), onclick: () => void EXPORTS[to]() }, t(`go_${to}`));
+    goButton = h('button', { className: 'primary wide', disabled: busy, onclick: () => void EXPORTS[to]() }, t(`go_${to}`));
     const uvs = to === 'blender' && onlyUvs();
     const alpha = select(t('alphaMode'), p.mesh.alpha, [['mask', t('mask')], ['blend', t('blend')]], (v) => { p.mesh.alpha = v; commit(); meshLive(); }, t('h_alphaMode'));
     return group(t('exportTo'),
@@ -867,8 +873,8 @@ function start(): void {
       h('div', { className: 'checks' }, ...maps),
       ...(to === 'zip' ? [check('inZip')] : []),
       ...(to === 'zip' ? [] : [h('p', { className: 'note' }, uvs ? t('blenderNote') : `${t('willSend')}: ${t(`s_${exportStyle(p)}`)}${to === 'glb' && p.extraMaps.glb.length ? `. ${t('glbInZip')}` : ''}`)]),
-      goButton,
-      ...(to === 'blender' ? [...(link ? [] : [h('p', { className: 'note' }, t('noLink'))]), addonDrag(), h('p', { className: 'note' }, t('addonNote')), addonButton()] : []));
+      ...(to === 'blender' && !link ? [connectSteps()] : [goButton]),
+      ...(to === 'blender' && link ? [h('details', { className: 'addon' }, h('summary', {}, t('addonTitle')), ...addonRows())] : []));
   }
 
   const backColor = h('input', { type: 'color', value: '#c8a58c', 'aria-label': t('custom') });
@@ -930,6 +936,12 @@ function start(): void {
   drawChrome();
   drawPanel();
   live();
+  shareLink(() => link, fresh, (found) => {
+    link = found;
+    target = 'blender';
+    status.textContent = t('connected');
+    if (tab === 'atlas') drawPanel();
+  });
   if (link && fresh) {
     status.textContent = `${t('fromBlender')}…`;
     meshFromBlender(link).then(async (mesh) => {
