@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { validateBytes } from 'gltf-validator';
 import { describe, expect, it } from 'vitest';
 import styles from '../src/assets/hairstyles.json';
-import { assemble, cardsByLayer, mergeMeshes, parseHead, type Hairstyles } from '../src/core/hair';
+import { assemble, assignCards, buildStrip, cardsByLayer, zoneOf, mergeMeshes, parseHead, type Hairstyles } from '../src/core/hair';
 import { columns, innerRect } from '../src/core/layout';
 import { widthFactor } from '../src/core/mesh';
-import { createCard, defaultProject } from '../src/core/project';
+import { createCard, defaultProject, parseProject, ZONES } from '../src/core/project';
 import { writeGlb } from '../src/export/glb';
 import { encodePng } from '../src/export/png';
 
@@ -42,6 +42,35 @@ describe.each(['female', 'male'] as const)('%s', (style) => {
         out += x * mesh.normals[i] + Math.max(0, y - 0.04) * mesh.normals[i + 1] + (z + 0.012) * mesh.normals[i + 2];
       }
       expect(out).toBeGreaterThan(0);
+    }
+  });
+
+  it('wave and twist only push the hair outwards', () => {
+    const { p, rects } = setup(style);
+    for (const s of hs[style].strips) {
+      const flat = createCard('a', { segWidth: 2, segLength: 16, cup: 0 });
+      const plain = buildStrip(s, flat, rects[0], p, 0);
+      const wavy = buildStrip(s, { ...flat, meshWave: 100, meshWaveCycles: 4, twist: 200 }, rects[0], p, 0);
+      const middle = (m: typeof plain, i: number) => m.positions.slice((i * 3 + 1) * 3, (i * 3 + 1) * 3 + 3);
+      let most = 0;
+      for (let i = 0; i <= 16; i++) {
+        const n = plain.normals.slice((i * 3 + 1) * 3, (i * 3 + 1) * 3 + 3);
+        const [a, b] = [middle(plain, i), middle(wavy, i)];
+        const out = n.reduce((sum, v, k) => sum + v * (b[k] - a[k]), 0);
+        expect(out).toBeGreaterThan(-1e-4);
+        most = Math.max(most, out);
+      }
+      expect(most).toBeGreaterThan(0.004);
+    }
+  });
+
+  it('a zone changes only its own strips', () => {
+    const { p } = setup(style);
+    const { strips } = hs[style];
+    const before = assignCards(p, strips);
+    for (const zone of ZONES.filter((z) => strips.some((s) => zoneOf(s) === z))) {
+      const after = assignCards({ ...p, hair: { ...p.hair, [zone]: 'card:Flyaways' } }, strips);
+      after.forEach((k, i) => expect(k).toBe(zoneOf(strips[i]) === zone ? 7 : before[i]));
     }
   });
 
@@ -87,4 +116,25 @@ it('pointed tips narrow, rectangular ones do not', () => {
   const c = createCard('a', { tipShape: 1, tipStart: 50 });
   expect(widthFactor(c, 0.5)).toBe(1);
   expect(widthFactor(c, 1)).toBeLessThan(0.05);
+});
+
+it('zones take cards by density, at random or by name', () => {
+  const { p } = setup('male');
+  const { strips } = hs.male;
+  const use = (choice: string, shuffle = 1) => new Set(assignCards({ ...p, hair: { ...p.hair, back: choice, shuffle } }, strips).filter((_, i) => zoneOf(strips[i]) === 'back'));
+  const [dense, , sparse] = cardsByLayer(p.cards);
+  expect([...use('dense')].sort()).toEqual([...dense].sort());
+  expect([...use('sparse')].sort()).toEqual([...sparse].sort());
+  expect(use('random').size).toBeGreaterThan(5);
+  const mix = (shuffle: number) => assignCards({ ...p, hair: { ...p.hair, back: 'random', shuffle } }, strips);
+  expect(mix(1)).toEqual(mix(1));
+  expect(mix(1)).not.toEqual(mix(2));
+  expect(use('card:Gone')).toEqual(use('auto'));
+});
+
+it('zones survive saving, and bad values become auto', () => {
+  const p = defaultProject();
+  Object.assign(p.hair, { front: 'random', top: 'card:Dense B', shuffle: 9 });
+  expect(parseProject(JSON.parse(JSON.stringify(p)))).toEqual(p);
+  expect(parseProject({ cards: [{}], hair: { front: 'x', top: 3 } }).hair).toMatchObject({ front: 'auto', top: 'auto', shuffle: 1 });
 });

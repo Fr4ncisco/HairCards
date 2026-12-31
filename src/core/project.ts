@@ -81,8 +81,17 @@ export const HAIR_PARAMS = {
 export type HairParam = keyof typeof HAIR_PARAMS;
 /** What the 3D view and the GLB show: the loose cards or a hairstyle on the head. */
 export const STYLES = ['cards', 'female', 'male'] as const;
-export type HairSettings = { style: (typeof STYLES)[number]; showHead: boolean } & Record<HairParam, number>;
-const hairDefaults = (): HairSettings => ({ style: 'cards', showHead: true, length: 100, width: 100, volume: 0 });
+/** Parts of the head whose cards can be chosen. */
+export const ZONES = ['front', 'top', 'sides', 'back'] as const;
+export type Zone = (typeof ZONES)[number];
+/** Card choices for a zone. A single card is stored as `card:` plus its name. */
+export const ZONE_CHOICES = ['auto', 'dense', 'medium', 'sparse', 'random'] as const;
+export const CARD_CHOICE = 'card:';
+export type HairSettings = { style: (typeof STYLES)[number]; showHead: boolean; shuffle: number } & Record<HairParam, number> & Record<Zone, string>;
+const hairDefaults = (): HairSettings => ({
+  style: 'cards', showHead: true, length: 100, width: 100, volume: 0, front: 'auto', top: 'auto', sides: 'auto', back: 'auto', shuffle: 1,
+});
+const zoneChoice = (v: unknown) => (typeof v === 'string' && v.startsWith(CARD_CHOICE) ? v.slice(0, 45) : oneOf<string>(v, ZONE_CHOICES, 'auto'));
 
 export interface Project {
   version: number;
@@ -182,6 +191,8 @@ export function parseProject(input: unknown): Project {
   for (const k of Object.keys(HAIR_PARAMS) as HairParam[]) hair[k] = clamp(rawHair[k], HAIR_PARAMS[k]);
   hair.style = oneOf(rawHair.style, STYLES, 'cards');
   hair.showHead = rawHair.showHead !== false;
+  for (const z of ZONES) hair[z] = zoneChoice(rawHair[z]);
+  hair.shuffle = Math.round(clamp(rawHair.shuffle, CARD_PARAMS.seed));
   const rawPacked: unknown[] = Array.isArray(raw.packed) ? raw.packed : [];
   return {
     version: PROJECT_VERSION,
