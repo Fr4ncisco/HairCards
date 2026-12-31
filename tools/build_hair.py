@@ -7,7 +7,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from head_sdf import V, angle, hairline, head, normal
 
-body = lambda p: head(p, ears=False)
+body = head
 C = V(0, 4.0, -1.2)
 
 
@@ -36,6 +36,35 @@ def catmull(P, u):
     return 0.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f ** 2 + (3 * b - a - 3 * c + d) * f ** 3)
 
 
+def settle(P, N, width):
+    """Tilts and lifts a strip until its edges, bent as the default cards are, stay out of the skin."""
+    half, cup, u = width / 2, np.radians(30), np.linspace(0, 5, 41)
+    out, drop = half / (cup / 2) * np.sin(cup / 2), half / (cup / 2) * (1 - np.cos(cup / 2))
+    for i in range(30):
+        c, n = catmull(P, u), catmull(N, u)
+        tan = np.gradient(c, axis=0)
+        tan /= np.linalg.norm(tan, axis=1)[:, None]
+        side = np.cross(n, tan)
+        side /= np.linalg.norm(side, axis=1)[:, None]
+        n = np.cross(tan, side)
+        left, right = (body(c + side * k * out - n * drop) for k in (-1, 1))
+        low = np.minimum(np.minimum(left, right), body(c))
+        if low.min() > 0.03:
+            break
+        for k in range(6):
+            near = (np.abs(u - k) <= 0.6) & (low < 0.05)
+            if not near.any():
+                continue
+            j = np.nonzero(near)[0][low[near].argmin()]
+            if i < 12:  # first level both edges with the skin
+                a = np.clip((left[j] - right[j]) / (2 * out), -0.15, 0.15)
+                N[k] = N[k] * np.cos(a) - side[j] * np.sin(a)
+                N[k] /= np.linalg.norm(N[k])
+            else:
+                P[k] = P[k] + N[k] * max(0.0, 0.06 - low[j]) * 0.8
+    return P, N
+
+
 def strip(layer, pts, width, gap=0.15):
     """Finishes a strip: even spacing, no part under the skin, outward normals."""
     P = np.array(pts)
@@ -60,6 +89,7 @@ def strip(layer, pts, width, gap=0.15):
     k = np.clip((body(P) - 1.0) / 2.0, 0, 1)[:, None]
     N = N * (1 - k) + away * k
     N /= np.linalg.norm(N, axis=1)[:, None]
+    P, N = settle(P, N, width)
     return {'layer': layer, 'width': round(float(width), 2), 'points': np.round(P, 3).tolist(), 'normals': np.round(N, 3).tolist()}
 
 
@@ -254,6 +284,14 @@ path = os.path.join(HERE, '..', 'src', 'assets', 'hairstyles.json')
 json.dump(styles, open(path, 'w'), separators=(',', ':'))
 for k, s in styles.items():
     d = [body(catmull(np.array(x['points']), np.linspace(0, 5, 41))).min() for x in s['strips']]
+    edge = []
+    for x in s['strips']:
+        P, N, u = np.array(x['points']), np.array(x['normals']), np.linspace(0, 5, 41)
+        c, n = catmull(P, u), catmull(N, u)
+        side = np.cross(n, np.gradient(c, axis=0))
+        side /= np.linalg.norm(side, axis=1)[:, None]
+        edge.append(min(body(c + side * e * x['width'] / 2).min() for e in (-1, 1)))
+    print('HAIR', k, 'edges under the skin', sum(e < -0.1 for e in edge), 'deepest', round(min(edge), 2))
     print('HAIR', k, len(s['strips']), 'strips, closest to skin', round(min(d), 2), 'cm')
     Q, hit = bare(s['strips'])
     print('HAIR   bare scalp points', (hit == 0).sum(), 'of', len(Q), 'single cover', (hit == 1).sum(), np.round(Q[hit == 0][:14], 1).tolist())

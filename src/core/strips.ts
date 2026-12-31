@@ -6,7 +6,7 @@ import type { Skull } from './skull';
 /** Strips added by hand get ids from here on. Smaller ids are positions in the original hairstyle. */
 export const FIRST_ADDED = 1000;
 const GAP = 0.08;
-const round = (v: number) => Math.round(v * 1000) / 1000;
+const round = (v: number) => Math.round(v * 1000) / 1000 + 0; // never -0, which a saved design would lose
 
 /** The strip as it is now, or null when it does not exist or was deleted. */
 export function findStrip(project: Project, styles: Hairstyles, style: StyleName, id: number): StripEdit | null {

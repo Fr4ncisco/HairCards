@@ -54,7 +54,7 @@ Values extend past the strand edges (except in `Alpha` and `Depth`) to avoid dar
 
 The 3D view turns every card into a mesh with bend, twist and crossed planes. The GLB holds one object per card, in metres, with the pivot at the root and one shared material. Its normal map is always OpenGL, as glTF requires, whatever the format chosen for the ZIP.
 
-The view can also show two hairstyles on a mannequin head. The densest cards of the atlas go next to the skin and the sparsest on top, or you choose the cards for the front, top, sides and back. The wave, twist, tip and cross curve of each card also apply there. **Add special card** has cards for bangs, neck hair, loose or crossed strands and soft roots; they only appear in the zones and strips where you choose them. **Edit strips** lets you click a strip and drag its points, twist or widen it at any point, change its width or card, copy it, mirror it or delete it. **Draw** adds strips by dragging over the head, and **Empty** removes them all to start from a bare head. In that mode the GLB holds the hair as one object, plus the head if it is visible.
+The view can also show two hairstyles on a mannequin head. The densest cards of the atlas go next to the skin and the sparsest on top, or you choose the cards for the front, top, sides and back. The wave, twist, tip and cross curve of each card also apply there. **Add special card** has cards for bangs, neck hair, loose or crossed strands and soft roots; they only appear in the zones and strips where you choose them. **Edit strips** lets you click a strip and drag its points, twist or widen it at any point, change its width or card, copy it, mirror it or delete it. **Draw** adds strips by dragging over the head. On the head, the GLB holds the hair as one object, plus the head if it is visible.
 
 ## Code
 
@@ -62,8 +62,8 @@ The view can also show two hairstyles on a mannequin head. The densest cards of 
 - `src/render`: WebGL2 renderer and shaders.
 - `src/export`: PNG encoder and ZIP.
 - `src/ui`: interface. All text is in `src/ui/i18n.ts`.
-- `tools`: Blender scripts that generate the head (`build_head.py`), its distance grid (`build_skull.py`) and the hairstyle curves (`build_hair.py`) in `src/assets`. Only needed to change them.
+- `tools`: Blender scripts that generate the head (`build_head.py`), its distance grid (`build_skull.py`) and the hairstyle curves (`build_hair.py`) in `src/assets`. They read the GNM head (`gnm_head.npz` of [gnm-v4](https://huggingface.co/google/gnm-v4)). Only needed to change them.
 
 ## License
 
-[MIT](LICENSE). The licenses of the bundled libraries are in [third-party-licenses.txt](public/third-party-licenses.txt).
+[MIT](LICENSE). The mannequin head is made from Google's [GNM](https://github.com/google/GNM) model (Apache 2.0). Its license and those of the bundled libraries are in [third-party-licenses.txt](public/third-party-licenses.txt).
