@@ -1,10 +1,10 @@
 import './ui/style.css';
 import {
-  CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
+  CARD_CHOICE, CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
   type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
-import { assemble } from './core/hair';
+import { assemble, cardsByLayer, zoneOf } from './core/hair';
 import { triangleCount } from './core/mesh';
 import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
@@ -31,7 +31,7 @@ const MESH_GROUPS: [TextKey, CardParam[]][] = [
   ['g_topology', ['segLength', 'segWidth', 'planes']],
 ];
 /** Card settings a hairstyle takes from its own curves instead. */
-const CURVE_KEYS: CardParam[] = ['meshLength', 'meshWidth', 'bend', 'bendPos', 'twist', 'meshWave', 'meshWaveCycles'];
+const CURVE_KEYS: CardParam[] = ['meshLength', 'meshWidth', 'bend', 'bendPos'];
 const UNITS: Partial<Record<CardParam, string>> = {
   thickness: 'px', meshLength: 'cm', meshWidth: 'cm', bend: '°', twist: '°', cup: '°',
 };
@@ -297,14 +297,34 @@ function start(): void {
         reset: resetCards(t(k), [k]),
       });
       const name = h('input', { type: 'text', value: card.name, maxLength: 40 });
-      name.addEventListener('change', () => { card.name = name.value.trim() || card.name; name.value = card.name; commit(); preview.refresh(); });
+      name.addEventListener('change', () => {
+        const old = card.name;
+        card.name = name.value.trim() || old;
+        name.value = card.name;
+        // zones point to cards by name
+        if (!p.cards.some((c) => c.name === old)) for (const z of ZONES) if (hair[z] === CARD_CHOICE + old) hair[z] = CARD_CHOICE + card.name;
+        commit();
+        preview.refresh();
+      });
+      const zones = () => {
+        const strips = (hair.style !== 'cards' && assets?.styles[hair.style].strips) || [];
+        const used = ZONES.filter((z) => strips.some((s) => zoneOf(s) === z));
+        const sizes = cardsByLayer(p.cards).map((l) => l.length);
+        const names = [...new Set(p.cards.map((c) => c.name))];
+        const options = [
+          ...ZONE_CHOICES.map((c, i) => [c, i > 0 && i < 4 ? `${t(`z_${c}`)} (${sizes[i - 1]})` : t(`z_${c}`)] as const),
+          ...names.map((n) => [CARD_CHOICE + n, n] as const)];
+        return group([t('g_zones'), resetKeys(t('g_zones'), hair, def.hair, ...ZONES, 'shuffle')],
+          ...used.map((z) => select<string>(t(z), options.some(([v]) => v === hair[z]) ? hair[z] : 'auto', options, (v) => { hair[z] = v; changed(); }, t('h_zone'))),
+          h('button', { className: 'wide', title: t('h_shuffle'), disabled: !used.some((z) => hair[z] === 'random'), onclick: () => { hair.shuffle = randomSeed(); changed(); } }, t('shuffle')));
+      };
       panel.replaceChildren(
         many
           ? h('div', { className: 'multi' }, h('b', {}, `${picked.length} ${t('cardsSelected')}`),
             select<EditMode>(t('editMode'), editMode, [['offset', t('offset')], ['match', t('match')]], (v) => { editMode = v; }, t('h_editMode')))
           : h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
         ...(styled ? [group([t('g_hair'), resetKeys(t('g_hair'), hair, def.hair, 'length', 'width', 'volume', 'showHead')], hairParam('length', 'hairLength'), hairParam('width', 'hairWidth'), hairParam('volume', 'hairVolume'),
-          h('label', { className: 'check', title: t('h_showHead') }, headBox, t('showHead')), h('p', { className: 'note' }, t('hairNote')))] : []),
+          h('label', { className: 'check', title: t('h_showHead') }, headBox, t('showHead')), h('p', { className: 'note' }, t('hairNote'))), zones()] : []),
         ...(tab === 'mesh' ? MESH_GROUPS : GROUPS)
           .map(([title, keys]) => [title, keys.filter((k) => !styled || !CURVE_KEYS.includes(k))] as const)
           .filter(([, keys]) => keys.length)

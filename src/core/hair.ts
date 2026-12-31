@@ -1,6 +1,6 @@
 import type { CardRect } from './layout';
-import { add, buildMesh, cross, rowOffsets, sweep, unit, type CardMesh, type Frame, type V3 } from './mesh';
-import type { Card, Project } from './project';
+import { add, buildMesh, cross, rowOffsets, sweep, unit, widthFactor, type CardMesh, type Frame, type V3 } from './mesh';
+import { CARD_CHOICE, type Card, type Project, type Zone } from './project';
 import { createRng, subSeed } from './rng';
 
 /** One strip of a hairstyle, in centimetres. Layer 0 lies closest to the head. */
@@ -33,7 +33,8 @@ export function cardsByLayer(cards: Card[]): [number[], number[], number[]] {
 export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Project, random: number): CardMesh {
   const last = strip.points.length - 1;
   const lift = project.hair.volume / 100 * 2;
-  const centre = (t: number): V3 => {
+  const width = (strip.width / 100) * (project.hair.width / 100);
+  const curve = (t: number): V3 => {
     const u = t * (project.hair.length / 100) * last;
     let p = catmull(strip.points, Math.min(u, last));
     if (u > last) p = add(p, add(strip.points[last] as V3, strip.points[last - 1] as V3, -1), u - last);
@@ -41,22 +42,63 @@ export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Proj
     const m = add(p, n, lift * Math.min(1, 0.15 + t * 2.5));
     return [m[0] / 100, m[1] / 100, m[2] / 100];
   };
-  const frameAt = (t: number): Frame => {
-    const tan = unit(add(centre(Math.min(1, t + 0.02)), centre(Math.max(0, t - 0.02)), -1));
-    const n = unit(catmull(strip.normals, Math.min(last, t * (project.hair.length / 100) * last)));
-    const side = unit(cross(n, tan));
-    return { centre: centre(t), side, face: cross(tan, side) };
-  };
   let length = 0;
-  for (let i = 0, a = centre(0); i < 24; i++) {
-    const b = centre((i + 1) / 24);
+  for (let i = 0, a = curve(0); i < 24; i++) {
+    const b = curve((i + 1) / 24);
     length += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     a = b;
   }
-  const width = (strip.width / 100) * (project.hair.width / 100);
+  const normal = (t: number) => unit(catmull(strip.normals, Math.min(last, t * (project.hair.length / 100) * last)));
+  const roll = (t: number) => (card.twist * Math.PI / 180) * t;
+  // Wave and twist of the card. Both only push outwards, so they never enter the head.
+  // Waves keep the size in centimetres they have on the card, so short hair does not get cramped.
+  const cycles = card.meshWaveCycles * (length * 100 / card.meshLength);
+  const centre = (t: number): V3 => {
+    const wave = (1 + Math.sin(t * cycles * Math.PI * 2)) * (card.meshWave / 100) * 0.15 * length * Math.min(1, t * 4);
+    const edge = Math.abs(Math.sin(roll(t))) * (width / 2) * widthFactor(card, t);
+    return wave + edge ? add(curve(t), normal(t), wave + edge) : curve(t);
+  };
+  const step = card.meshWave ? Math.min(0.02, 0.02 / Math.max(cycles, 1)) : 0.02;
+  const frameAt = (t: number): Frame => {
+    const tan = unit(add(centre(Math.min(1, t + step)), centre(Math.max(0, t - step)), -1));
+    const side = unit(cross(normal(t), tan));
+    const face = cross(tan, side);
+    const [c, s] = [Math.cos(roll(t)), Math.sin(roll(t))];
+    return { centre: centre(t), side: add([side[0] * c, side[1] * c, side[2] * c], face, s), face: add([face[0] * c, face[1] * c, face[2] * c], side, -s) };
+  };
   // Short strips show only the lower part of the texture, so strands are not squashed too much.
   const share = Math.min(1, Math.max(0.55, (length / width) * ((uv.x1 - uv.x0) / (uv.y1 - uv.y0))));
   return sweep(card, { ...uv, y0: uv.y1 - share * (uv.y1 - uv.y0) }, project, width, frameAt, random);
+}
+
+/** Part of the head a strip belongs to. Uses only its curve, so it works for any hairstyle. */
+export function zoneOf({ points }: Pick<Strip, 'points'>): Zone {
+  const [x, y, z] = [0, 1, 2].map((c) => points.reduce((s, p) => s + p[c], 0) / points.length);
+  if (z > 4.5 || (points[0][2] > 4.5 && points[0][1] > 7)) return 'front';
+  if (y > 8) return 'top';
+  return Math.atan2(Math.abs(x), z + 1.2) > (120 * Math.PI) / 180 ? 'back' : 'sides';
+}
+
+/** Card index for every strip. Changing one zone leaves the others as they were. */
+export function assignCards(project: Project, strips: Strip[]): number[] {
+  const { cards, hair } = project;
+  const layers = cardsByLayer(cards);
+  const perLayer = [0, 0, 0];
+  const perZone: Record<Zone, number> = { front: 0, top: 0, sides: 0, back: 0 };
+  return strips.map((s, i) => {
+    const pool = layers[s.layer];
+    const auto = pool[perLayer[s.layer]++ % pool.length];
+    const zone = zoneOf(s);
+    const turn = perZone[zone]++;
+    const choice = hair[zone];
+    if (choice === 'random') return Math.floor(createRng(subSeed(hair.shuffle, 5, i))() * cards.length);
+    if (choice.startsWith(CARD_CHOICE)) {
+      const k = cards.findIndex((c) => c.name === choice.slice(CARD_CHOICE.length));
+      return k < 0 ? auto : k;
+    }
+    const level = ['dense', 'medium', 'sparse'].indexOf(choice);
+    return level < 0 ? auto : layers[level][turn % layers[level].length];
+  });
 }
 
 /** Meshes for the current style: loose cards in a row, or the strips of a hairstyle. */
@@ -68,11 +110,10 @@ export function assemble(project: Project, rects: CardRect[], styles: Hairstyles
     const xs = rowOffsets(meshes.map((m) => m.width));
     return meshes.map((mesh, k) => ({ index: ids[k], mesh, x: xs[k] }));
   }
-  const layers = cardsByLayer(project.cards);
-  const used = [0, 0, 0];
-  return styles[style].strips.flatMap((s, i) => {
-    const pool = layers[s.layer];
-    const index = pool[used[s.layer]++ % pool.length];
+  const { strips } = styles[style];
+  const chosen = assignCards(project, strips);
+  return strips.flatMap((s, i) => {
+    const index = chosen[i];
     if (only && !only.has(index)) return [];
     return [{ index, mesh: buildStrip(s, project.cards[index], rects[index], project, createRng(subSeed(1, 4, i))()), x: 0 }];
   });

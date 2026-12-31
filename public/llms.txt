@@ -10,7 +10,7 @@
 - Generates a texture atlas of 1 to 24 hair cards, each with its own strands, clumps, waves, curls, frizz and flyaways.
 - Exports PNG maps from 512 to 4096 pixels: BaseColor (with alpha), Alpha, Normal (DirectX or OpenGL), Depth, AO, Root, ID, Flow and a Packed map with a source of your choice per channel.
 - Turns the cards into meshes with bend, twist, pointed tips and crossed planes, and previews them in 3D.
-- Shows two example hairstyles, female and male, on a mannequin head.
+- Shows two example hairstyles, female and male, on a mannequin head, and lets you choose which cards each part of the head uses.
 - Exports GLB in metres, with textures and tangents.
 
 ## What it does not do
@@ -47,7 +47,7 @@ Only `cards` is required, with at least one card. Missing values use the default
 }
 ```
 
-Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
+Other fields: `size` 512, 1024, 2048 or 4096. `aspect` 1 (square) or 2 (twice as wide as tall). `normalFormat` "directx" or "opengl". `hair.style` "cards", "female" or "male"; `hair.length` 60 to 130, `hair.width` 50 to 150, `hair.volume` 0 to 100, `hair.showHead` true or false. `hair.front`, `hair.top`, `hair.sides` and `hair.back` choose the cards of each part of the head: "auto", "dense", "medium", "sparse", "random" or "card:" plus a card name, such as "card:Dense". The female style has no top zone. `hair.shuffle` is the seed for "random". `color.accent` with `color.accentAmount` 0 to 100 adds strands of a third color.
 
 ### Card values
 
