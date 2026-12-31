@@ -8,7 +8,7 @@ export interface CardMesh {
   tangents: Float32Array;
   /** RGBA. R: root to tip. G: random per card. */
   colors: Float32Array;
-  indices: Uint16Array;
+  indices: Uint16Array | Uint32Array;
   width: number;
 }
 

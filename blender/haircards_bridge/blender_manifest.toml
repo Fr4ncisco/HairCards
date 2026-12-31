@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+id = "haircards_bridge"
+version = "1.1.0"
+name = "HairCards Bridge"
+tagline = "Gives your hair the cards made in HairCards"
+maintainer = "HairCards"
+type = "add-on"
+website = "https://github.com/Fr4ncisco/HairCards"
+tags = ["UV", "Material"]
+blender_version_min = "4.2.0"
+license = ["SPDX:MIT"]
+
+[permissions]
+network = "Shares hair with the HairCards page on this computer"
+files = "Writes temporary textures"

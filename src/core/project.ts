@@ -69,6 +69,9 @@ export const COLOR_PARAMS = {
 export type ColorParam = keyof typeof COLOR_PARAMS;
 export type ColorSettings = { root: string; tip: string; accent: string } & Record<ColorParam, number>;
 
+/** Maps the hair material does not need. */
+export const EXTRA_MAPS = MAPS.filter((m) => m !== 'BaseColor' && m !== 'Normal');
+
 export const PADDING: Range = { min: 0, max: 64, step: 1, def: 16 };
 
 export interface MeshSettings {
@@ -87,7 +90,10 @@ export type HairParam = keyof typeof HAIR_PARAMS;
 export const HEAD_STYLES = ['custom', 'female', 'male'] as const;
 export type StyleName = (typeof HEAD_STYLES)[number];
 /** What the 3D view and the GLB show: the loose cards or hair on the head. */
-export const STYLES = ['cards', ...HEAD_STYLES] as const;
+export const STYLES = ['cards', ...HEAD_STYLES, 'imported'] as const;
+export type Shown = (typeof STYLES)[number];
+/** Whether a style is hair on the head, whose strips can be edited. */
+export const onHead = (style: Shown): style is StyleName => style !== 'cards' && style !== 'imported';
 /** Parts of the head whose cards can be chosen. */
 export const ZONES = ['front', 'top', 'sides', 'back'] as const;
 export type Zone = (typeof ZONES)[number];
@@ -128,8 +134,46 @@ export type SurfaceParam = keyof typeof SURFACE_PARAMS;
 /** `points` go column by column, each from root to tip. `mirror` repeats it on the other side. */
 export type Surface = { id: number; points: number[][]; card: string; mirror: boolean; drawn?: number } & Record<SurfaceParam, number>;
 
+/** Choices for a piece of imported hair. `card` is `auto`, a density, `random` or a card choice. */
+export interface ImportedPiece {
+  id: number; card: string;
+  /** Root and tip exchanged. */
+  flip: boolean;
+  /** Left and right exchanged. */
+  mirror: boolean;
+  /** Part of the width of the card it shows, and where that part is. In percent. */
+  width: number; shift: number;
+}
+export const IMPORT_DEFAULTS: Omit<ImportedPiece, 'id'> = { card: 'auto', flip: false, mirror: false, width: 100, shift: 50 };
+export const IMPORT_PARAMS = {
+  width: { min: 10, max: 100, step: 1, def: 100 },
+  shift: { min: 0, max: 100, step: 1, def: 50 },
+} as const satisfies Record<string, Range>;
+/** Choices made over a mesh. The mesh itself stays out of the project; `key` tells which one it was. */
+export interface Imported {
+  key: string; name: string; shuffle: number; pieces: ImportedPiece[];
+  /** How much of the dark root shows on pieces that start low on the head, percent. */
+  rootShade: number;
+  /** Changes over the size and place found for the head. */
+  head: Record<HeadParam, number>;
+}
+export const ROOT_SHADE: Range = { min: 0, max: 100, step: 1, def: 0 };
+export const HEAD_PARAMS = {
+  /** Percent. */
+  size: { min: 50, max: 200, step: 1, def: 100 },
+  /** Centimetres. */
+  up: { min: -15, max: 15, step: 0.1, def: 0 },
+  forward: { min: -15, max: 15, step: 0.1, def: 0 },
+  /** Degrees. */
+  turn: { min: -180, max: 180, step: 1, def: 0 },
+} as const satisfies Record<string, Range>;
+export type HeadParam = keyof typeof HEAD_PARAMS;
+const parseHeadPlace = (raw?: Partial<Record<HeadParam, number>> | null) =>
+  Object.fromEntries((Object.keys(HEAD_PARAMS) as HeadParam[]).map((k) => [k, clamp(raw?.[k], HEAD_PARAMS[k])])) as Record<HeadParam, number>;
+export const newImported = (key: string, name: string): Imported => ({ key, name: name.slice(0, 80), shuffle: 1, pieces: [], rootShade: ROOT_SHADE.def, head: parseHeadPlace() });
+
 /** What the GLB contains: the loose cards while the head has no hair yet. */
-export const exportStyle = ({ hair, edits, surfaces }: Pick<Project, 'hair' | 'edits' | 'surfaces'>) => (hair.style === 'custom' && !edits.custom.length && !surfaces.custom.length ? 'cards' : hair.style);
+export const exportStyle = ({ hair, edits, surfaces }: Pick<Project, 'hair' | 'edits' | 'surfaces'>): Shown => (hair.style === 'custom' && !edits.custom.length && !surfaces.custom.length ? 'cards' : hair.style);
 export type StripEdits = Record<StyleName, StripEdit[]>;
 export const STRIP_POINTS = 6;
 /** Most strips changed or added in a hairstyle. */
@@ -151,10 +195,13 @@ export interface Project {
   cards: Card[];
   packed: [PackSource, PackSource, PackSource, PackSource];
   exportMaps: MapName[];
+  /** Maps that go with the color and the normal to Blender and with the GLB. */
+  extraMaps: Record<'blender' | 'glb', MapName[]>;
   mesh: MeshSettings;
   hair: HairSettings;
   edits: StripEdits;
   surfaces: Record<StyleName, Surface[]>;
+  imported: Imported | null;
 }
 
 export function createCard(name: string, overrides: Partial<Card> = {}): Card {
@@ -186,10 +233,12 @@ export function defaultProject(): Project {
     ],
     packed: ['AO', 'Root', 'ID', 'Alpha'],
     exportMaps: [...MAPS],
+    extraMaps: { blender: [], glb: [] },
     mesh: { ...MESH_DEFAULTS },
     hair: hairDefaults(),
     edits: { custom: [], female: [], male: [] },
     surfaces: { custom: [], female: [], male: [] },
+    imported: null,
   };
 }
 
@@ -266,6 +315,21 @@ function parseEdits(input: unknown): StripEdit[] {
   });
 }
 
+function parseImported(raw: Partial<Imported> | null | undefined): Imported | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.key !== 'string') return null;
+  const seen = new Set<number>();
+  const pieces = (Array.isArray(raw.pieces) ? raw.pieces.slice(0, 20_000) : []).flatMap((p: Partial<ImportedPiece> | null) => {
+    const id = p?.id;
+    if (!p || typeof id !== 'number' || !Number.isInteger(id) || id < 0 || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, card: zoneChoice(p.card), flip: p.flip === true, mirror: p.mirror === true, width: clamp(p.width, IMPORT_PARAMS.width), shift: clamp(p.shift, IMPORT_PARAMS.shift) }];
+  });
+  return {
+    ...newImported(raw.key.slice(0, 60), typeof raw.name === 'string' ? raw.name : ''), shuffle: Math.round(clamp(raw.shuffle, CARD_PARAMS.seed)), pieces,
+    rootShade: clamp(raw.rootShade, ROOT_SHADE), head: parseHeadPlace(raw.head),
+  };
+}
+
 /** Turns untrusted JSON into a valid project. Throws when it is not a project at all. */
 export function parseProject(input: unknown): Project {
   const raw = input as Partial<Project> | null;
@@ -296,9 +360,12 @@ export function parseProject(input: unknown): Project {
   const hair = hairDefaults();
   for (const k of Object.keys(HAIR_PARAMS) as HairParam[]) hair[k] = clamp(rawHair[k], HAIR_PARAMS[k]);
   hair.style = oneOf(rawHair.style, STYLES, hair.style);
+  const imported = parseImported(raw.imported);
+  if (hair.style === 'imported' && !imported) hair.style = 'custom';
   hair.showHead = rawHair.showHead !== false;
   for (const z of ZONES) hair[z] = zoneChoice(rawHair[z]);
   hair.shuffle = Math.round(clamp(rawHair.shuffle, CARD_PARAMS.seed));
+  const extras = (v: unknown) => EXTRA_MAPS.filter((m) => Array.isArray(v) && v.includes(m));
   const rawPacked: unknown[] = Array.isArray(raw.packed) ? raw.packed : [];
   return {
     version: PROJECT_VERSION,
@@ -311,6 +378,7 @@ export function parseProject(input: unknown): Project {
     cards,
     packed: def.packed.map((d, i) => oneOf(rawPacked[i], PACK_SOURCES, d)) as Project['packed'],
     exportMaps: Array.isArray(raw.exportMaps) ? MAPS.filter((m) => raw.exportMaps!.includes(m)) : def.exportMaps,
+    extraMaps: { blender: extras(raw.extraMaps?.blender), glb: extras(raw.extraMaps?.glb) },
     mesh: {
       trimUv: bool('trimUv'), roundNormals: bool('roundNormals'), vertexColors: bool('vertexColors'),
       alpha: oneOf(rawMesh.alpha, ['mask', 'blend'] as const, 'mask'), embedTextures: bool('embedTextures'), inZip: bool('inZip'),
@@ -318,5 +386,6 @@ export function parseProject(input: unknown): Project {
     hair,
     edits: { custom: parseEdits(raw.edits?.custom), female: parseEdits(raw.edits?.female), male: parseEdits(raw.edits?.male) },
     surfaces: { custom: parseSurfaces(raw.surfaces?.custom), female: parseSurfaces(raw.surfaces?.female), male: parseSurfaces(raw.surfaces?.male) },
+    imported,
   };
 }

@@ -15,6 +15,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 header { grid-area: head; display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 h1 { margin: 0; font-size: 15px; font-weight: 600; }
 h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+h3 { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: var(--dim); }
 .bar, .tools, footer { display: flex; gap: 4px; }
 .status { flex: 1; text-align: right; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -99,7 +100,6 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; }
 .light { display: flex; align-items: center; gap: 8px; margin-left: 12px; }
 .light input { width: 120px; --fill: 0%; }
 .check { display: flex; align-items: center; gap: 7px; min-height: 26px; }
-.glb { border: 0; padding: 0; margin-top: 6px; }
 .note { margin: 6px 0 0; color: var(--dim); font-size: 12px; }
 
 .support { margin-top: auto; padding: 6px 9px; border-radius: 4px; background: var(--raised); color: var(--text); text-align: center; text-decoration: none; }
