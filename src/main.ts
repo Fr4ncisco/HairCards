@@ -1,11 +1,12 @@
 import './ui/style.css';
 import {
-  CARD_CHOICE, CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
-  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource,
+  CARD_CHOICE, CARD_PARAMS, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
+  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
-import { assemble, cardsByLayer, zoneOf } from './core/hair';
-import { triangleCount } from './core/mesh';
+import { assemble, cardsByLayer, curvePoint, volumeLift, zoneOf } from './core/hair';
+import { add, triangleCount, unit, type V3 } from './core/mesh';
+import { FIRST_ADDED, copyStrip, deleteStrip, findStrip, movePoint, saveStrip, toSkin } from './core/strips';
 import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -13,7 +14,7 @@ import { t, type TextKey } from './ui/i18n';
 import { Preview } from './ui/preview';
 import { loadHairAssets, type HairAssets } from './ui/assets';
 import { Store } from './ui/store';
-import type { Shading, View3D } from './ui/view3d';
+import type { Shading, StripView, View3D } from './ui/view3d';
 import { SUPPORT_URL } from './ui/links';
 
 const app = document.getElementById('app')!;
@@ -52,6 +53,10 @@ function start(): void {
   let assets: HairAssets | null = null;
   let shading: Shading = 'material';
   let onlySelected = false;
+  let editing = false;
+  let strip: number | null = null;
+  let influence = 50;
+  let dragged: StripEdit | null = null;
 
   const status = h('span', { className: 'status', role: 'status' });
   const cardCount = h('input', { type: 'number', min: '1', max: String(MAX_CARDS), step: '1', 'aria-label': t('cardCount'), title: t('cardCount') });
@@ -105,6 +110,49 @@ function start(): void {
   const resetKeys = <K extends string>(label: string, target: Record<K, unknown>, def: Record<K, unknown>, ...keys: K[]) =>
     resetButton(label, () => keys.every((k) => target[k] === def[k]), () => { for (const k of keys) target[k] = def[k]; });
 
+  /** Selected strip while editing. */
+  const currentStrip = () => {
+    const { style } = store.project.hair;
+    return editing && strip !== null && assets && style !== 'cards' ? findStrip(store.project, assets.styles, style, strip) : null;
+  };
+  const pickStrip = (id: number | null) => { strip = id; drawPanel(); meshLive(); };
+  const setEditing = (on: boolean) => {
+    editing = on;
+    strip = null;
+    if (on) { onlySelected = false; tab = 'mesh'; }
+    drawChrome();
+    drawPanel();
+    meshLive();
+  };
+  const dragPoint = (point: number, move: V3, eye: V3, done: boolean) => {
+    const { style } = store.project.hair;
+    dragged ??= currentStrip();
+    if (!dragged || !assets || style === 'cards') return;
+    const target = toSkin(add(dragged.points[point] as V3, move, 1), eye, assets.skull);
+    saveStrip(store.project, style, movePoint(dragged, point, target, influence, assets.skull));
+    meshLive();
+    if (!done) return;
+    dragged = null;
+    commit();
+    drawPanel();
+  };
+  const removeStrip = () => {
+    const { style } = store.project.hair;
+    if (!currentStrip() || !assets || style === 'cards') return;
+    deleteStrip(store.project, assets.styles, style, strip!);
+    strip = null;
+    changed();
+  };
+  /** Points and line of the selected strip, where the hair is drawn. */
+  const stripView = (): StripView | null => {
+    if (!editing) return null;
+    const s = currentStrip();
+    if (!s) return { strip: null, handles: [], curve: [] };
+    const last = s.points.length - 1;
+    const at = (u: number) => add(curvePoint(s.points, u), unit(curvePoint(s.normals, u)), volumeLift(store.project, u / last));
+    return { strip, handles: s.points.map((_, i) => at(i)), curve: Array.from({ length: last * 8 + 1 }, (_, k) => at(k / 8)) };
+  };
+
   const live = () => { syncResets(); preview.invalidate(); };
   /** Rebuilds the 3D cards. Cheap: the textures are not touched. */
   const meshLive = () => {
@@ -116,7 +164,7 @@ function start(): void {
     const count = (list: typeof pieces) => list.reduce((s, x) => s + x.mesh.indices.length / 3, 0);
     const picked = pieces.filter((x) => preview.selection.has(x.index));
     trisLabel.textContent = `${count(pieces)} ${t('triangles')} (${count(picked)} ${t('selectedTris')})`;
-    view3d.setPieces(store.project, onlySelected ? picked : pieces, preview.selection, assets?.head ?? null);
+    view3d.setPieces(store.project, onlySelected ? picked : pieces, preview.selection, assets?.head ?? null, stripView());
   };
   /** Downloads the head when the project needs it. False when it failed. */
   async function needAssets(): Promise<boolean> {
@@ -132,6 +180,8 @@ function start(): void {
   async function setStyle(style: typeof STYLES[number]): Promise<void> {
     store.project.hair.style = style;
     if (!await needAssets()) store.project.hair.style = 'cards';
+    strip = null;
+    if (store.project.hair.style === 'cards') editing = false;
     tab = 'mesh';
     commit();
     drawPanel();
@@ -144,7 +194,7 @@ function start(): void {
       status.textContent = `${t('loading3d')}…`;
       try {
         const { View3D } = await import('./ui/view3d');
-        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'));
+        view3d ??= new View3D((i, toggle) => pick(i, toggle ? 'toggle' : 'one'), { onStrip: pickStrip, onDrag: dragPoint });
         view3d.setBackground(preview.back);
         stage.append(view3d.el);
         status.textContent = '';
@@ -155,6 +205,7 @@ function start(): void {
     }
     if (to3d && !await needAssets()) store.project.hair.style = 'cards';
     in3d = to3d;
+    editing = false;
     preview.el.hidden = to3d;
     view3d!.el.hidden = !to3d;
     preview.onAtlas = to3d ? (a) => {
@@ -178,6 +229,7 @@ function start(): void {
     const n = store.project.cards.length;
     preview.selected = Math.min(preview.selected, n - 1);
     preview.selection = new Set([...preview.selection].filter((i) => i < n)).add(preview.selected);
+    if (store.project.hair.style === 'cards') editing = false;
     commit();
     drawPanel();
     live();
@@ -209,7 +261,7 @@ function start(): void {
     redoBtn.disabled = !store.canRedo;
     cardList.replaceChildren(...cards.map((c, i) => h('button', {
       className: 'card', 'aria-pressed': String(preview.selection.has(i)), title: t('h_select'),
-      onclick: (e: MouseEvent) => pick(i, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one'),
+      onclick: (e: MouseEvent) => { editing = false; pick(i, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'one'); },
     }, h('b', {}, c.name), h('span', {}, in3d ? `${triangleCount(c)} tris` : `${c.count} ${t('strands')}`))));
 
     /** Inserts after the last selected card and selects the new ones. */
@@ -246,9 +298,11 @@ function start(): void {
       }, t(`s_${s}`))));
       mapBar.replaceChildren(modes, styles, ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
         'aria-pressed': String(shading === s), onclick: () => { shading = s; drawChrome(); meshLive(); },
-      }, t(s))), h('button', {
+      }, t(s))), ...(store.project.hair.style === 'cards' ? [] : [h('button', {
+        className: 'edit', title: t('h_editStrips'), 'aria-pressed': String(editing), onclick: () => setEditing(!editing),
+      }, t('editStrips'))]), h('button', {
         className: 'end', 'aria-pressed': String(onlySelected),
-        onclick: () => { onlySelected = !onlySelected; drawChrome(); meshLive(); view3d?.fit(); },
+        onclick: () => { onlySelected = !onlySelected; if (onlySelected) editing = false; drawChrome(); drawPanel(); meshLive(); view3d?.fit(); },
       }, t('onlySelected')));
     } else mapBar.replaceChildren(modes, ...MAPS.map((m) => h('button', {
       'aria-pressed': String(preview.map === m), onclick: () => { preview.map = m; drawChrome(); preview.refresh(true); },
@@ -256,6 +310,32 @@ function start(): void {
     tabs.replaceChildren(...(['card', 'mesh', 'color', 'atlas'] as const).map((k) => h('button', {
       'aria-pressed': String(tab === k), onclick: () => { tab = k; drawChrome(); drawPanel(); },
     }, k === 'atlas' ? t('output') : t(k))));
+  }
+
+  /** Mesh tab while editing the strips of a hairstyle. */
+  function drawStripPanel(style: 'female' | 'male'): void {
+    const p = store.project;
+    const s = currentStrip();
+    const update = (part: Partial<StripEdit>) => { const now = currentStrip(); if (now) saveStrip(p, style, { ...now, ...part }); };
+    const copy = (mirror: boolean) => { strip = copyStrip(p, style, s!, mirror, assets!.skull); changed(); };
+    const names = [...new Set(p.cards.map((c) => c.name))].map((n) => [CARD_CHOICE + n, n] as const);
+    const full = p.edits[style].length >= 1000;
+    const rows = s ? [
+      select<string>(t('stripCard'), names.some(([v]) => v === s.card) ? s.card : 'zone', [['zone', t('stripZone')], ...names], (card) => { update({ card }); changed(); }, t('h_stripCard')),
+      slider({ label: t('stripWidth'), value: s.width, ...STRIP_WIDTH, unit: 'cm', onInput: (width) => { update({ width }); meshLive(); }, onCommit: commit }),
+      slider({ label: t('influence'), hint: t('h_influence'), value: influence, min: 0, max: 100, step: 1, unit: '%', onInput: (v) => { influence = v; }, onCommit: () => {} }),
+      h('div', { className: 'strip' },
+        h('button', { disabled: full, onclick: () => copy(false) }, t('duplicate')),
+        h('button', { disabled: full, title: t('h_mirror'), onclick: () => copy(true) }, t('mirror')),
+        h('button', { onclick: removeStrip }, t('remove'))),
+      h('p', { className: 'note' }, t('stripNote')),
+    ] : [h('p', { className: 'note' }, t('stripHint'))];
+    const original = s && strip! < FIRST_ADDED;
+    panel.replaceChildren(
+      group(original ? [t('g_strip'), resetButton(t('g_strip'), () => !p.edits[style].some((e) => e.id === strip), () => { p.edits[style] = p.edits[style].filter((e) => e.id !== strip); })] : t('g_strip'), ...rows),
+      group(t(`s_${style}`),
+        h('p', { className: 'note' }, `${t('stripsEdited')}: ${p.edits[style].length}`),
+        h('button', { className: 'wide', title: t('h_resetStyle'), disabled: !p.edits[style].length, onclick: () => { p.edits[style] = []; strip = null; changed(); } }, t('resetStyle'))));
   }
 
   function drawPanel(): void {
@@ -267,7 +347,8 @@ function start(): void {
       box.addEventListener('change', () => { p.mesh[k] = box.checked; commit(); meshLive(); });
       return h('label', { className: 'check', title: hint }, box, t(k));
     };
-    if (tab === 'card' || tab === 'mesh') {
+    if (tab === 'mesh' && editing && p.hair.style !== 'cards') drawStripPanel(p.hair.style);
+    else if (tab === 'card' || tab === 'mesh') {
       const card = p.cards[preview.selected];
       const ids = [...preview.selection].sort((a, b) => a - b);
       const picked = ids.map((i) => p.cards[i]);
@@ -301,8 +382,9 @@ function start(): void {
         const old = card.name;
         card.name = name.value.trim() || old;
         name.value = card.name;
-        // zones point to cards by name
+        // zones and strips point to cards by name
         if (!p.cards.some((c) => c.name === old)) for (const z of ZONES) if (hair[z] === CARD_CHOICE + old) hair[z] = CARD_CHOICE + card.name;
+        if (!p.cards.some((c) => c.name === old)) for (const e of [...p.edits.female, ...p.edits.male]) if (e.card === CARD_CHOICE + old) e.card = CARD_CHOICE + card.name;
         commit();
         preview.refresh();
       });
@@ -431,6 +513,10 @@ function start(): void {
   );
 
   window.addEventListener('keydown', (e) => {
+    if (editing && !(e.target as HTMLElement).matches('input, select')) {
+      if (e.key === 'Escape') { if (strip === null) setEditing(false); else pickStrip(null); return; }
+      if (e.key === 'Delete') { removeStrip(); return; }
+    }
     if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).matches('input[type=text], input[type=number]')) return;
     const k = e.key.toLowerCase();
     if (k === 'a') { e.preventDefault(); pickAll(); return; }

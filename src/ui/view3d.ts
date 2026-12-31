@@ -1,11 +1,21 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { HeadMesh, Piece } from '../core/hair';
+import type { V3 } from '../core/mesh';
 import type { Project } from '../core/project';
 import { ALPHA_CUTOFF } from '../export/glb';
 import { h } from './dom';
 
 export type Shading = 'material' | 'wire' | 'uv';
+/** Editing in a hairstyle. `handles` are the points of the selected strip and `curve` a finer line through them, in centimetres. */
+export interface StripView { strip: number | null; handles: V3[]; curve: V3[] }
+export interface StripEvents {
+  onStrip(id: number | null): void;
+  /** Movement in centimetres since the drag started, and the position of the camera. `done` is true once, when it ends. */
+  onDrag(point: number, move: V3, eye: V3, done: boolean): void;
+}
+/** How close to a handle, in pixels, a click has to be. */
+const GRAB = 14;
 
 /** 3D preview of the card meshes, using the textures of the atlas renderer. */
 export class View3D {
@@ -26,10 +36,17 @@ export class View3D {
   private wire = new THREE.MeshBasicMaterial({ color: 0xf3c9a8, wireframe: true });
   private barMaterial = new THREE.MeshBasicMaterial({ color: 0xd58a55 });
   private shading: Shading = 'material';
+  private edit: StripView | null = null;
+  private handles = new THREE.Group();
+  private dot = new THREE.SphereGeometry(1, 16, 12);
+  private dotMaterial = new THREE.MeshBasicMaterial({ color: 0xffb27a, depthTest: false, transparent: true });
+  private rootMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+  private lineMaterial = new THREE.LineBasicMaterial({ color: 0xffb27a, depthTest: false, transparent: true });
+  private pickedMaterial = new THREE.MeshBasicMaterial({ color: 0xd58a55, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
   private frame = 0;
   private framed = false;
 
-  constructor(private onPick: (i: number, toggle: boolean) => void) {
+  constructor(private onPick: (i: number, toggle: boolean) => void, private events: StripEvents) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     // Thin strands fade in the mipmaps and would drop below the cutoff from afar. Raising alpha with
     // the mip level keeps their coverage, like "scale mips for alpha coverage" does in Unreal.
@@ -50,22 +67,103 @@ export class View3D {
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.0012;
-    this.scene.add(this.group, this.bars, this.head, this.sun, new THREE.HemisphereLight(0xffffff, 0x6a5a50, 1.4));
+    this.scene.add(this.group, this.bars, this.handles, this.head, this.sun, new THREE.HemisphereLight(0xffffff, 0x6a5a50, 1.4));
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener('change', () => this.schedule());
     this.setLight(-40);
     this.setBackground('checker');
     new ResizeObserver(() => this.resize()).observe(this.el);
     canvas.addEventListener('dblclick', () => this.fit());
+    this.addDragging(canvas);
     let down = [0, 0];
     canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
     canvas.addEventListener('pointerup', (e) => {
       if (e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-      const r = canvas.getBoundingClientRect();
-      const ray = new THREE.Raycaster();
-      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera);
+      const ray = this.rayAt(e);
       const hit = ray.intersectObjects([...this.group.children, ...(this.head.visible ? this.head.children : [])], false)[0];
-      if (hit?.object.userData.index !== undefined) this.onPick(hit.object.userData.index as number, e.ctrlKey || e.metaKey || e.shiftKey);
+      if (this.edit) this.events.onStrip((hit?.object.userData.strip as number | undefined) ?? null);
+      else if (hit?.object.userData.index !== undefined) this.onPick(hit.object.userData.index as number, e.ctrlKey || e.metaKey || e.shiftKey);
+    });
+  }
+
+  private rayAt(e: PointerEvent): THREE.Raycaster {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera);
+    return ray;
+  }
+
+  private eye(): V3 {
+    const { x, y, z } = this.camera.position;
+    return [x * 100, y * 100, z * 100];
+  }
+
+  /** Index of the handle under the pointer, or -1. */
+  private handleAt(e: PointerEvent): number {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    let best = -1;
+    let near = GRAB;
+    this.edit?.handles.forEach((p, i) => {
+      const s = new THREE.Vector3(...p).multiplyScalar(0.01).project(this.camera);
+      const d = Math.hypot(r.left + ((s.x + 1) / 2) * r.width - e.clientX, r.top + ((1 - s.y) / 2) * r.height - e.clientY);
+      if (d < near) { near = d; best = i; }
+    });
+    return best;
+  }
+
+  /** Handles move on a plane that faces the camera. Runs before the orbit controls and keeps the event from them. */
+  private addDragging(canvas: HTMLCanvasElement): void {
+    let drag: { point: number; from: THREE.Vector3; plane: THREE.Plane; pointer: number; move: V3; moved: boolean } | null = null;
+    canvas.addEventListener('pointerdown', (e) => {
+      const point = e.button === 0 && !drag ? this.handleAt(e) : -1;
+      if (point < 0) return;
+      e.stopImmediatePropagation();
+      const at = new THREE.Vector3(...this.edit!.handles[point]).multiplyScalar(0.01);
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), at);
+      const from = this.rayAt(e).ray.intersectPlane(plane, new THREE.Vector3());
+      if (!from) return;
+      drag = { point, from, plane, pointer: e.pointerId, move: [0, 0, 0], moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      canvas.style.cursor = 'grabbing';
+    }, { capture: true });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drag) {
+        if (this.edit) canvas.style.cursor = this.handleAt(e) < 0 ? '' : 'grab';
+        return;
+      }
+      if (e.pointerId !== drag.pointer) return;
+      const at = this.rayAt(e).ray.intersectPlane(drag.plane, new THREE.Vector3());
+      if (!at) return;
+      const d = at.sub(drag.from).multiplyScalar(100);
+      drag.move = [d.x, d.y, d.z];
+      drag.moved = true;
+      this.events.onDrag(drag.point, drag.move, this.eye(), false);
+    });
+    const end = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.pointer) return;
+      e.stopImmediatePropagation(); // letting go is not a click on the hair behind
+      const { point, move, moved } = drag;
+      drag = null;
+      canvas.style.cursor = '';
+      if (moved) this.events.onDrag(point, move, this.eye(), true);
+    };
+    canvas.addEventListener('pointerup', end, { capture: true });
+    canvas.addEventListener('pointercancel', end, { capture: true });
+  }
+
+  private setEdit(edit: StripView | null): void {
+    this.edit = edit;
+    for (const o of this.handles.children) if (o instanceof THREE.Line) o.geometry.dispose();
+    this.handles.clear();
+    if (!edit?.handles.length) return;
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(edit.curve.map((p) => new THREE.Vector3(...p).multiplyScalar(0.01))), this.lineMaterial);
+    line.renderOrder = 10;
+    this.handles.add(line);
+    edit.handles.forEach((p, i) => {
+      const dot = new THREE.Mesh(this.dot, i ? this.dotMaterial : this.rootMaterial);
+      dot.position.set(...p).multiplyScalar(0.01);
+      dot.renderOrder = 11;
+      this.handles.add(dot);
     });
   }
 
@@ -89,12 +187,13 @@ export class View3D {
     this.schedule();
   }
 
-  setPieces(project: Project, pieces: Piece[], selection: Set<number>, head: HeadMesh | null): void {
+  setPieces(project: Project, pieces: Piece[], selection: Set<number>, head: HeadMesh | null, edit: StripView | null = null): void {
     const styled = project.hair.style !== 'cards';
     for (const o of this.group.children) (o as THREE.Mesh).geometry.dispose();
     for (const o of this.bars.children) (o as THREE.Mesh).geometry.dispose();
     this.group.clear();
     this.bars.clear();
+    this.setEdit(edit);
     const mask = project.mesh.alpha === 'mask';
     if (this.material.transparent === mask) {
       this.material.transparent = !mask;
@@ -107,7 +206,7 @@ export class View3D {
     this.head.visible = styled && project.hair.showHead;
     this.scalpMaterial.color.set(project.color.root);
     this.sun.castShadow = styled;
-    pieces.forEach(({ index, mesh: m, x }) => {
+    pieces.forEach(({ index, strip, mesh: m, x }) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
@@ -117,14 +216,17 @@ export class View3D {
       const mesh = new THREE.Mesh(g, this.shading === 'uv' ? this.uvMaterial : this.material);
       mesh.position.x = x;
       mesh.userData.index = index;
+      mesh.userData.strip = strip;
       mesh.castShadow = mesh.receiveShadow = styled;
       this.group.add(mesh);
       if (this.shading === 'wire') {
         const wire = new THREE.Mesh(g, this.wire);
         wire.position.x = x;
         wire.userData.index = index;
+        wire.userData.strip = strip;
         this.group.add(wire);
       }
+      if (edit && edit.strip === strip) this.bars.add(new THREE.Mesh(g, this.pickedMaterial));
       if (!styled && selection.has(index)) {
         const t = Math.max(0.0006, m.width * 0.03);
         const bar = new THREE.Mesh(new THREE.BoxGeometry(m.width, t, t), this.barMaterial);
@@ -199,6 +301,9 @@ export class View3D {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      // handles keep the same size on screen
+      const size = (Math.tan((this.camera.fov * Math.PI) / 360) * 2 * 5.5) / (this.el.clientHeight || 1);
+      for (const o of this.handles.children) if (o instanceof THREE.Mesh) o.scale.setScalar(size * o.position.distanceTo(this.camera.position));
       this.renderer.render(this.scene, this.camera);
     });
   }

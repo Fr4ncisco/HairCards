@@ -1,15 +1,17 @@
 import type { CardRect } from './layout';
 import { add, buildMesh, cross, rowOffsets, sweep, unit, widthFactor, type CardMesh, type Frame, type V3 } from './mesh';
-import { CARD_CHOICE, type Card, type Project, type Zone } from './project';
+import { CARD_CHOICE, type Card, type Project, type StripEdit, type Zone } from './project';
 import { createRng, subSeed } from './rng';
 
 /** One strip of a hairstyle, in centimetres. Layer 0 lies closest to the head. */
 export interface Strip { layer: number; width: number; points: number[][]; normals: number[][] }
 export type Hairstyles = Record<'female' | 'male', { strips: Strip[] }>;
 
-export interface Piece { index: number; mesh: CardMesh; x: number }
+/** `index` is the card it shows. `strip` identifies the strip in a hairstyle. */
+export interface Piece { index: number; mesh: CardMesh; x: number; strip?: number }
 
-function catmull(p: number[][], u: number): V3 {
+/** Point of a curve that passes through all of `p`; `u` goes from 0 to the last index. */
+export function curvePoint(p: number[][], u: number): V3 {
   const n = p.length;
   const k = Math.min(n - 2, Math.max(0, Math.floor(u)));
   const f = u - k;
@@ -30,16 +32,40 @@ export function cardsByLayer(cards: Card[]): [number[], number[], number[]] {
   return [dense, mid.length ? mid : dense, sparse.length ? sparse : mid.length ? mid : dense];
 }
 
+/** How far the volume setting pushes a strip outwards at `t`, in centimetres. */
+export const volumeLift = (project: Project, t: number) => (project.hair.volume / 100) * 2 * Math.min(1, 0.15 + t * 2.5);
+
+/** Position on a curve by length, so the hair does not stretch where its points are far apart. */
+function byLength(points: number[][]): (part: number) => number {
+  const last = points.length - 1;
+  const n = last * 12;
+  const sums = [0];
+  for (let i = 1, a = curvePoint(points, 0); i <= n; i++) {
+    const b = curvePoint(points, (i / n) * last);
+    sums.push(sums[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+    a = b;
+  }
+  const total = sums[n] || 1;
+  const end = Math.hypot(...[0, 1, 2].map((c) => points[last][c] - points[last - 1][c])) || 1;
+  return (part) => {
+    const s = part * total;
+    if (s >= total) return last + (s - total) / end;
+    let i = 1;
+    while (sums[i] < s) i++;
+    return ((i - 1 + (s - sums[i - 1]) / (sums[i] - sums[i - 1] || 1)) / n) * last;
+  };
+}
+
 export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Project, random: number): CardMesh {
   const last = strip.points.length - 1;
-  const lift = project.hair.volume / 100 * 2;
+  const scale = project.hair.length / 100;
+  const place = byLength(strip.points);
   const width = (strip.width / 100) * (project.hair.width / 100);
   const curve = (t: number): V3 => {
-    const u = t * (project.hair.length / 100) * last;
-    let p = catmull(strip.points, Math.min(u, last));
+    const u = place(t * scale);
+    let p = curvePoint(strip.points, Math.min(u, last));
     if (u > last) p = add(p, add(strip.points[last] as V3, strip.points[last - 1] as V3, -1), u - last);
-    const n = unit(catmull(strip.normals, Math.min(u, last)));
-    const m = add(p, n, lift * Math.min(1, 0.15 + t * 2.5));
+    const m = add(p, unit(curvePoint(strip.normals, Math.min(u, last))), volumeLift(project, t));
     return [m[0] / 100, m[1] / 100, m[2] / 100];
   };
   let length = 0;
@@ -48,7 +74,7 @@ export function buildStrip(strip: Strip, card: Card, uv: CardRect, project: Proj
     length += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     a = b;
   }
-  const normal = (t: number) => unit(catmull(strip.normals, Math.min(last, t * (project.hair.length / 100) * last)));
+  const normal = (t: number) => unit(curvePoint(strip.normals, Math.min(last, place(t * scale))));
   const roll = (t: number) => (card.twist * Math.PI / 180) * t;
   // Wave and twist of the card. Both only push outwards, so they never enter the head.
   // Waves keep the size in centimetres they have on the card, so short hair does not get cramped.
@@ -79,7 +105,18 @@ export function zoneOf({ points }: Pick<Strip, 'points'>): Zone {
   return Math.atan2(Math.abs(x), z + 1.2) > (120 * Math.PI) / 180 ? 'back' : 'sides';
 }
 
-/** Card index for every strip. Changing one zone leaves the others as they were. */
+/** Card for a strip added by hand: the choice of its zone, on its own turn. */
+function cardForAdded(project: Project, strip: Strip, id: number): number {
+  const layers = cardsByLayer(project.cards);
+  const choice = project.hair[zoneOf(strip)];
+  if (choice === 'random') return Math.floor(createRng(subSeed(project.hair.shuffle, 5, id))() * project.cards.length);
+  const named = project.cards.findIndex((c) => CARD_CHOICE + c.name === choice);
+  const level = ['dense', 'medium', 'sparse'].indexOf(choice);
+  const pool = layers[level < 0 ? strip.layer : level];
+  return named >= 0 ? named : pool[id % pool.length];
+}
+
+/** Card index for every strip of the original hairstyle. Changing one zone leaves the others as they were. */
 export function assignCards(project: Project, strips: Strip[]): number[] {
   const { cards, hair } = project;
   const layers = cardsByLayer(cards);
@@ -111,11 +148,19 @@ export function assemble(project: Project, rects: CardRect[], styles: Hairstyles
     return meshes.map((mesh, k) => ({ index: ids[k], mesh, x: xs[k] }));
   }
   const { strips } = styles[style];
+  // Cards are dealt over the original strips, so moving or deleting one never changes the others.
   const chosen = assignCards(project, strips);
-  return strips.flatMap((s, i) => {
-    const index = chosen[i];
+  const edits = new Map(project.edits[style].map((e) => [e.id, e]));
+  const added = project.edits[style].filter((e) => e.id >= strips.length);
+  const all: [number, Strip, StripEdit | undefined][] = [
+    ...strips.map((s, i): [number, Strip, StripEdit | undefined] => [i, edits.get(i) ?? s, edits.get(i)]),
+    ...added.map((e): [number, Strip, StripEdit] => [e.id, e, e])];
+  return all.flatMap(([id, s, edit]) => {
+    if (edit?.gone) return [];
+    const own = edit ? project.cards.findIndex((c) => CARD_CHOICE + c.name === edit.card) : -1;
+    const index = own >= 0 ? own : chosen[id] ?? cardForAdded(project, s, id);
     if (only && !only.has(index)) return [];
-    return [{ index, mesh: buildStrip(s, project.cards[index], rects[index], project, createRng(subSeed(1, 4, i))()), x: 0 }];
+    return [{ index, strip: id, mesh: buildStrip(s, project.cards[index], rects[index], project, createRng(subSeed(1, 4, id))()), x: 0 }];
   });
 }
 

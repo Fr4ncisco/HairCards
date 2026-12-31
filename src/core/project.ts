@@ -93,6 +93,12 @@ const hairDefaults = (): HairSettings => ({
 });
 const zoneChoice = (v: unknown) => (typeof v === 'string' && v.startsWith(CARD_CHOICE) ? v.slice(0, 45) : oneOf<string>(v, ZONE_CHOICES, 'auto'));
 
+/** A strip changed or added by hand, in centimetres. `card` is `zone` or a card choice. */
+export interface StripEdit { id: number; gone?: true; layer: number; width: number; points: number[][]; normals: number[][]; card: string }
+export type StripEdits = Record<'female' | 'male', StripEdit[]>;
+export const STRIP_POINTS = 6;
+export const STRIP_WIDTH: Omit<Range, 'def'> = { min: 0.5, max: 10, step: 0.1 };
+
 export interface Project {
   version: number;
   prefix: string;
@@ -106,6 +112,7 @@ export interface Project {
   exportMaps: MapName[];
   mesh: MeshSettings;
   hair: HairSettings;
+  edits: StripEdits;
 }
 
 export function createCard(name: string, overrides: Partial<Card> = {}): Card {
@@ -139,6 +146,7 @@ export function defaultProject(): Project {
     exportMaps: [...MAPS],
     mesh: { ...MESH_DEFAULTS },
     hair: hairDefaults(),
+    edits: { female: [], male: [] },
   };
 }
 
@@ -158,6 +166,26 @@ const oneOf = <T>(v: unknown, list: readonly T[], def: T): T => (list.includes(v
 export function sanitizePrefix(v: unknown): string {
   const s = typeof v === 'string' ? v.trim().replace(/[^\w-]+/g, '_').slice(0, 60) : '';
   return s || 'T_Hair';
+}
+
+function parseEdits(input: unknown): StripEdit[] {
+  const seen = new Set<number>();
+  return (Array.isArray(input) ? input.slice(0, 1000) : []).flatMap((raw: Partial<StripEdit> | null) => {
+    const list = (v: unknown, limit: number) => {
+      const ok = Array.isArray(v) && v.length === STRIP_POINTS
+        && v.every((p) => Array.isArray(p) && p.length === 3 && p.every((n) => typeof n === 'number' && Number.isFinite(n)));
+      return ok ? (v as number[][]).map((p) => p.map((n) => Math.min(limit, Math.max(-limit, n)))) : null;
+    };
+    const [points, normals] = [list(raw?.points, 100), list(raw?.normals, 1)];
+    const id = raw?.id;
+    if (!raw || !points || !normals || typeof id !== 'number' || !Number.isInteger(id) || id < 0 || seen.has(id)) return [];
+    seen.add(id);
+    return [{
+      id, ...(raw.gone === true ? { gone: true as const } : {}), layer: Math.round(clamp(raw.layer, { min: 0, max: 2, step: 1, def: 0 })),
+      width: clamp(raw.width, { ...STRIP_WIDTH, def: 4 }), points, normals,
+      card: typeof raw.card === 'string' && raw.card.startsWith(CARD_CHOICE) ? raw.card.slice(0, 45) : 'zone',
+    }];
+  });
 }
 
 /** Turns untrusted JSON into a valid project. Throws when it is not a project at all. */
@@ -210,5 +238,6 @@ export function parseProject(input: unknown): Project {
       alpha: oneOf(rawMesh.alpha, ['mask', 'blend'] as const, 'mask'), embedTextures: bool('embedTextures'), inZip: bool('inZip'),
     },
     hair,
+    edits: { female: parseEdits(raw.edits?.female), male: parseEdits(raw.edits?.male) },
   };
 }
