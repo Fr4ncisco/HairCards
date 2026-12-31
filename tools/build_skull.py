@@ -12,7 +12,7 @@ from head_sdf import head
 LOW, HIGH, CELL = np.array([-14.0, -16.0, -17.0]), np.array([14.0, 17.5, 16.0]), 0.8
 axes = [np.arange(a, b + CELL, CELL) for a, b in zip(LOW, HIGH)]
 z, y, x = np.meshgrid(axes[2], axes[1], axes[0], indexing='ij')
-d = np.asarray(head(np.stack([x, y, z], -1).reshape(-1, 3), ears=False))
+d = np.asarray(head(np.stack([x, y, z], -1).reshape(-1, 3)))
 path = os.path.join(HERE, '..', 'src', 'assets', 'skull.bin')
 with open(path, 'wb') as f:
     f.write(np.array([len(a) for a in axes], '<u4').tobytes())

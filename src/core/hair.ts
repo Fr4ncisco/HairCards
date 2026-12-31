@@ -1,12 +1,15 @@
 import type { CardRect } from './layout';
 import { add, buildMesh, cross, rowOffsets, sweep, unit, widthFactor, type CardMesh, type Frame, type V3 } from './mesh';
-import { CARD_CHOICE, type Card, type Project, type StripEdit, type Zone } from './project';
+import { CARD_CHOICE, type Card, type Project, type StripEdit, type StyleName, type Zone } from './project';
 import { createRng, subSeed } from './rng';
 import type { Skull } from './skull';
+import { surfaceStrips } from './surface';
 
 /** One strip of a hairstyle, in centimetres. Layer 0 lies closest to the head. */
-export interface Strip { layer: number; width: number; points: number[][]; normals: number[][]; widths?: number[]; rolls?: number[] }
-export type Hairstyles = Record<'female' | 'male', { strips: Strip[] }>;
+export interface Strip { layer: number; width: number; points: number[][]; normals: number[][]; widths?: number[]; rolls?: number[]; drawn?: number }
+export type Hairstyles = Record<Exclude<StyleName, 'custom'>, { strips: Strip[] }>;
+/** Strips a hairstyle starts with. */
+export const baseStrips = (styles: Hairstyles, style: StyleName): Strip[] => (style === 'custom' ? [] : styles[style].strips);
 
 /** `index` is the card it shows. `strip` identifies the strip in a hairstyle. */
 export interface Piece { index: number; mesh: CardMesh; x: number; strip?: number }
@@ -82,7 +85,7 @@ export interface StripPath { width: number; length: number; frameAt(t: number): 
 
 export function stripPath(strip: Strip, card: Card, project: Project, skull: Skull | null = null): StripPath {
   const last = strip.points.length - 1;
-  const scale = project.hair.length / 100;
+  const scale = project.hair.length / (strip.drawn ?? 100);
   const { place, partOf } = byLength(strip.points);
   const width = (strip.width / 100) * (project.hair.width / 100);
   const curve = (t: number): V3 => {
@@ -213,11 +216,11 @@ export function assemble(project: Project, rects: CardRect[], styles: Hairstyles
     const xs = rowOffsets(meshes.map((m) => m.width));
     return meshes.map((mesh, k) => ({ index: ids[k], mesh, x: xs[k] }));
   }
-  const { strips } = styles[style];
+  const strips = baseStrips(styles, style);
   // Cards are dealt over the original strips, so moving or deleting one never changes the others.
   const chosen = assignCards(project, strips);
   const edits = new Map(project.edits[style].map((e) => [e.id, e]));
-  const added = project.edits[style].filter((e) => e.id >= strips.length);
+  const added = [...project.edits[style].filter((e) => e.id >= strips.length), ...project.surfaces[style].flatMap((s) => surfaceStrips(s, skull))];
   const all: [number, Strip, StripEdit | undefined][] = [
     ...strips.map((s, i): [number, Strip, StripEdit | undefined] => [i, edits.get(i) ?? s, edits.get(i)]),
     ...added.map((e): [number, Strip, StripEdit] => [e.id, e, e])];
