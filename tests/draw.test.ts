@@ -4,9 +4,9 @@ import json from '../src/assets/hairstyles.json';
 import { assemble, curvePoint, stripPath, type Hairstyles } from '../src/core/hair';
 import { columns, innerRect } from '../src/core/layout';
 import { add, unit, type V3 } from '../src/core/mesh';
-import { defaultProject, parseProject } from '../src/core/project';
+import { defaultProject, exportStyle, parseProject } from '../src/core/project';
 import { parseSkull } from '../src/core/skull';
-import { FIRST_ADDED, castRay, emptyStyle, extendStroke, findStrip, nextId, saveStroke, startStroke, strokeStrip, type Sight } from '../src/core/strips';
+import { FIRST_ADDED, castRay, extendStroke, findStrip, nextId, saveStroke, startStroke, strokeStrip, type Sight } from '../src/core/strips';
 
 const styles = json as Hairstyles;
 const file = readFileSync('src/assets/skull.bin');
@@ -59,21 +59,22 @@ describe('drawing', () => {
 
 it('starts from an empty head, mirrors, and is saved with the design', () => {
   const p = defaultProject();
-  p.hair.style = 'female';
   const rects = columns(p).map((c) => innerRect(c, p.padding));
-  emptyStyle(p, styles, 'female');
+  expect(p.hair.style).toBe('custom');
+  expect(exportStyle(p)).toBe('cards');
   expect(assemble(p, rects, styles, undefined, skull)).toEqual([]);
-  const id = nextId(p, 'female');
+  const id = nextId(p, 'custom');
   expect(id).toBe(FIRST_ADDED);
   const stroke = draw([60, 20, 50], [[3, 10, 3], [9, 4, 3], [10, -8, 2]]);
   // drawing updates the same strips on every move
-  for (let i = 0; i < 3; i++) expect(saveStroke(p, 'female', id, stroke, { ...options, mirror: true }, skull)).toBe(true);
+  for (let i = 0; i < 3; i++) expect(saveStroke(p, 'custom', id, stroke, { ...options, mirror: true }, skull)).toBe(true);
   const pieces = assemble(p, rects, styles, undefined, skull);
   expect(pieces.map((x) => x.strip)).toEqual([id, id + 1]);
-  const [a, b] = [id, id + 1].map((i) => findStrip(p, styles, 'female', i)!);
+  const [a, b] = [id, id + 1].map((i) => findStrip(p, styles, 'custom', i)!);
+  expect(exportStyle(p)).toBe('custom');
   a.points.forEach((q, i) => expect(q[0] + b.points[i][0]).toBeCloseTo(0, 0));
   expect(parseProject(JSON.parse(JSON.stringify(p)))).toEqual(p);
-  expect(p.edits.male).toEqual([]);
+  expect(p.edits.female).toEqual([]);
 });
 
 it('ends where the user stopped, whatever the length of the hairstyle', () => {

@@ -83,8 +83,11 @@ export const HAIR_PARAMS = {
   volume: { min: 0, max: 100, step: 1, def: 0 },
 } as const satisfies Record<string, Range>;
 export type HairParam = keyof typeof HAIR_PARAMS;
-/** What the 3D view and the GLB show: the loose cards or a hairstyle on the head. */
-export const STYLES = ['cards', 'female', 'male'] as const;
+/** Hair on the head: `custom` starts empty, the others are the included hairstyles. */
+export const HEAD_STYLES = ['custom', 'female', 'male'] as const;
+export type StyleName = (typeof HEAD_STYLES)[number];
+/** What the 3D view and the GLB show: the loose cards or hair on the head. */
+export const STYLES = ['cards', ...HEAD_STYLES] as const;
 /** Parts of the head whose cards can be chosen. */
 export const ZONES = ['front', 'top', 'sides', 'back'] as const;
 export type Zone = (typeof ZONES)[number];
@@ -93,7 +96,7 @@ export const ZONE_CHOICES = ['auto', 'dense', 'medium', 'sparse', 'random'] as c
 export const CARD_CHOICE = 'card:';
 export type HairSettings = { style: (typeof STYLES)[number]; showHead: boolean; shuffle: number } & Record<HairParam, number> & Record<Zone, string>;
 const hairDefaults = (): HairSettings => ({
-  style: 'cards', showHead: true, length: 100, width: 100, volume: 0, front: 'auto', top: 'auto', sides: 'auto', back: 'auto', shuffle: 1,
+  style: 'custom', showHead: true, length: 100, width: 100, volume: 0, front: 'auto', top: 'auto', sides: 'auto', back: 'auto', shuffle: 1,
 });
 const zoneChoice = (v: unknown) => (typeof v === 'string' && v.startsWith(CARD_CHOICE) ? v.slice(0, 45) : oneOf<string>(v, ZONE_CHOICES, 'auto'));
 
@@ -107,7 +110,9 @@ export interface StripEdit {
   /** Hairstyle length it was drawn with, so it ends where the user stopped. Missing when it is 100. */
   drawn?: number;
 }
-export type StripEdits = Record<'female' | 'male', StripEdit[]>;
+/** What the GLB contains: the loose cards while the head has no hair yet. */
+export const exportStyle = ({ hair, edits }: Pick<Project, 'hair' | 'edits'>) => (hair.style === 'custom' && !edits.custom.length ? 'cards' : hair.style);
+export type StripEdits = Record<StyleName, StripEdit[]>;
 export const STRIP_POINTS = 6;
 /** Most strips changed or added in a hairstyle. */
 export const MAX_EDITS = 1000;
@@ -164,7 +169,7 @@ export function defaultProject(): Project {
     exportMaps: [...MAPS],
     mesh: { ...MESH_DEFAULTS },
     hair: hairDefaults(),
-    edits: { female: [], male: [] },
+    edits: { custom: [], female: [], male: [] },
   };
 }
 
@@ -253,7 +258,7 @@ export function parseProject(input: unknown): Project {
   const rawHair = (raw.hair ?? {}) as Partial<HairSettings>;
   const hair = hairDefaults();
   for (const k of Object.keys(HAIR_PARAMS) as HairParam[]) hair[k] = clamp(rawHair[k], HAIR_PARAMS[k]);
-  hair.style = oneOf(rawHair.style, STYLES, 'cards');
+  hair.style = oneOf(rawHair.style, STYLES, hair.style);
   hair.showHead = rawHair.showHead !== false;
   for (const z of ZONES) hair[z] = zoneChoice(rawHair[z]);
   hair.shuffle = Math.round(clamp(rawHair.shuffle, CARD_PARAMS.seed));
@@ -274,6 +279,6 @@ export function parseProject(input: unknown): Project {
       alpha: oneOf(rawMesh.alpha, ['mask', 'blend'] as const, 'mask'), embedTextures: bool('embedTextures'), inZip: bool('inZip'),
     },
     hair,
-    edits: { female: parseEdits(raw.edits?.female), male: parseEdits(raw.edits?.male) },
+    edits: { custom: parseEdits(raw.edits?.custom), female: parseEdits(raw.edits?.female), male: parseEdits(raw.edits?.male) },
   };
 }

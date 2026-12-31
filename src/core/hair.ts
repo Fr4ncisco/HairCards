@@ -1,12 +1,14 @@
 import type { CardRect } from './layout';
 import { add, buildMesh, cross, rowOffsets, sweep, unit, widthFactor, type CardMesh, type Frame, type V3 } from './mesh';
-import { CARD_CHOICE, type Card, type Project, type StripEdit, type Zone } from './project';
+import { CARD_CHOICE, type Card, type Project, type StripEdit, type StyleName, type Zone } from './project';
 import { createRng, subSeed } from './rng';
 import type { Skull } from './skull';
 
 /** One strip of a hairstyle, in centimetres. Layer 0 lies closest to the head. */
 export interface Strip { layer: number; width: number; points: number[][]; normals: number[][]; widths?: number[]; rolls?: number[]; drawn?: number }
-export type Hairstyles = Record<'female' | 'male', { strips: Strip[] }>;
+export type Hairstyles = Record<Exclude<StyleName, 'custom'>, { strips: Strip[] }>;
+/** Strips a hairstyle starts with. */
+export const baseStrips = (styles: Hairstyles, style: StyleName): Strip[] => (style === 'custom' ? [] : styles[style].strips);
 
 /** `index` is the card it shows. `strip` identifies the strip in a hairstyle. */
 export interface Piece { index: number; mesh: CardMesh; x: number; strip?: number }
@@ -213,7 +215,7 @@ export function assemble(project: Project, rects: CardRect[], styles: Hairstyles
     const xs = rowOffsets(meshes.map((m) => m.width));
     return meshes.map((mesh, k) => ({ index: ids[k], mesh, x: xs[k] }));
   }
-  const { strips } = styles[style];
+  const strips = baseStrips(styles, style);
   // Cards are dealt over the original strips, so moving or deleting one never changes the others.
   const chosen = assignCards(project, strips);
   const edits = new Map(project.edits[style].map((e) => [e.id, e]));

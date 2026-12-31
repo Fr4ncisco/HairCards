@@ -1,9 +1,8 @@
-import { curvePoint, type Hairstyles, type Strip } from './hair';
+import { baseStrips, curvePoint, type Hairstyles, type Strip } from './hair';
 import { add, unit, type V3 } from './mesh';
-import { POINT_ROLL, POINT_WIDTH, STRIP_POINTS, type Project, type StripEdit } from './project';
+import { POINT_ROLL, POINT_WIDTH, STRIP_POINTS, type Project, type StripEdit, type StyleName } from './project';
 import type { Skull } from './skull';
 
-export type StyleName = keyof Hairstyles;
 /** Strips added by hand get ids from here on. Smaller ids are positions in the original hairstyle. */
 export const FIRST_ADDED = 1000;
 const GAP = 0.08;
@@ -13,7 +12,7 @@ const round = (v: number) => Math.round(v * 1000) / 1000;
 export function findStrip(project: Project, styles: Hairstyles, style: StyleName, id: number): StripEdit | null {
   const edit = project.edits[style].find((e) => e.id === id);
   if (edit) return edit.gone ? null : edit;
-  const base: Strip | undefined = styles[style].strips[id];
+  const base: Strip | undefined = baseStrips(styles, style)[id];
   return base ? { ...structuredClone(base), id, card: 'zone' } : null;
 }
 
@@ -112,11 +111,6 @@ export function movePoint(strip: StripEdit, index: number, target: V3, influence
   const move = add(to, from[index], -1);
   const points = from.map((p, i) => add(p, move, i === 0 && index !== 0 ? 0 : reachOf(Math.abs(i - index), influence)));
   return { ...strip, ...settle(from, points, strip.normals as V3[], skull, index) };
-}
-
-/** Leaves the head without hair. */
-export function emptyStyle(project: Project, styles: Hairstyles, style: StyleName): void {
-  project.edits[style] = styles[style].strips.map((s, id) => ({ ...structuredClone(s), id, card: 'zone', gone: true }));
 }
 
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

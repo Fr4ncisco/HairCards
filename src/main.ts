@@ -1,12 +1,12 @@
 import './ui/style.css';
 import {
-  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, DRAW_HEIGHT, MAX_EDITS, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, parseProject, sanitizePrefix,
-  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit,
+  CARD_CHOICE, CARD_PARAMS, CARD_TYPES, COLOR_PARAMS, HAIR_PARAMS, MESH_KEYS, MAPS, MAX_CARDS, PACK_SOURCES, PADDING, SIZES, HEAD_STYLES, ZONES, ZONE_CHOICES, STRIP_WIDTH, DRAW_HEIGHT, MAX_EDITS, POINT_ROLL, POINT_WIDTH, cardDefaults, createCard, defaultProject, exportStyle, parseProject, sanitizePrefix,
+  type CardParam, type ColorParam, type HairParam, type MeshSettings, type PackSource, type StripEdit, type StyleName,
 } from './core/project';
 import { editCards, resizeCards, type EditMode } from './core/edit';
-import { assemble, cardsByLayer, stripPath, zoneOf, type Piece } from './core/hair';
+import { assemble, baseStrips, cardsByLayer, stripPath, zoneOf, type Piece } from './core/hair';
 import { add, cross, triangleCount, widthFactor, type V3 } from './core/mesh';
-import { FIRST_ADDED, castRay, copyStrip, deleteStrip, emptyStyle, extendStroke, findStrip, nextId, saveStroke, startStroke, type Stroke, movePoint, pointRoll, pointWidth, saveStrip, shapePoint, toSkin } from './core/strips';
+import { FIRST_ADDED, castRay, copyStrip, deleteStrip, extendStroke, findStrip, nextId, saveStroke, startStroke, type Stroke, movePoint, pointRoll, pointWidth, saveStrip, shapePoint, toSkin } from './core/strips';
 import { exportGlb, exportZip, type Progress } from './export/export';
 import { HairRenderer } from './render/renderer';
 import { download, h, select, slider, swatch } from './ui/dom';
@@ -65,6 +65,8 @@ function start(): void {
   let gizmo: GizmoMode = 'all';
   let influence = 50;
   let drawing = false;
+  /** Hair the Head button goes back to. */
+  let headStyle: StyleName = 'custom';
   const brush = { card: 'zone', width: 4, height: DRAW_HEIGHT.def, mirror: false };
   let stroke: (Stroke & { id: number }) | null = null;
   let dragged: StripEdit | null = null;
@@ -170,12 +172,6 @@ function start(): void {
     meshLive();
     return true;
   };
-  const clearHead = (style: 'female' | 'male') => {
-    if (!assets) return;
-    emptyStyle(store.project, assets.styles, style);
-    commit();
-    setDrawing(true);
-  };
   const dragPoint = (i: number, change: PointChange, done: boolean) => {
     const { style } = store.project.hair;
     dragged ??= currentStrip();
@@ -242,7 +238,7 @@ function start(): void {
       return false;
     }
   }
-  async function setStyle(style: typeof STYLES[number]): Promise<void> {
+  async function setStyle(style: 'cards' | StyleName): Promise<void> {
     store.project.hair.style = style;
     if (!await needAssets()) store.project.hair.style = 'cards';
     strip = point = null;
@@ -368,18 +364,22 @@ function start(): void {
       'aria-pressed': String(in3d === m), onclick: () => void setMode(m),
     }, t(m ? 'view3d' : 'texture'))));
     if (in3d) {
-      const styles = h('div', { className: 'modes' }, ...STYLES.map((s) => h('button', {
-        'aria-pressed': String(store.project.hair.style === s), onclick: () => void setStyle(s),
-      }, t(`s_${s}`))));
-      mapBar.replaceChildren(modes, styles, ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
+      const { style } = store.project.hair;
+      const onHead = style !== 'cards';
+      if (onHead) headStyle = style;
+      const shows = h('div', { className: 'modes' }, ...[false, true].map((head) => h('button', {
+        'aria-pressed': String(onHead === head), onclick: () => void setStyle(head ? headStyle : 'cards'),
+      }, t(head ? 'head' : 's_cards'))));
+      const hairstyles = h('select', { title: t('h_hairstyles'), 'aria-label': t('g_hair') },
+        ...HEAD_STYLES.map((s) => h('option', { value: s, selected: s === style }, t(`s_${s}`))));
+      hairstyles.addEventListener('change', () => void setStyle(hairstyles.value as StyleName));
+      mapBar.replaceChildren(modes, shows, ...(onHead ? [hairstyles] : []), ...(['material', 'wire', 'uv'] as const).map((s) => h('button', {
         'aria-pressed': String(shading === s), onclick: () => { shading = s; drawChrome(); meshLive(); },
-      }, t(s))), ...(store.project.hair.style === 'cards' ? [] : [h('button', {
+      }, t(s))), ...(!onHead ? [] : [h('button', {
         className: 'edit', title: t('h_editStrips'), 'aria-pressed': String(editing), onclick: () => setEditing(!editing),
       }, t('editStrips')), h('button', {
         title: `${t('h_draw')} (D)`, 'aria-pressed': String(editing && drawing), onclick: () => setDrawing(!(editing && drawing)),
-      }, t('draw')), h('button', {
-        title: t('h_empty'), onclick: () => { const { style } = store.project.hair; if (style !== 'cards') clearHead(style); },
-      }, t('empty'))]), h('button', {
+      }, t('draw'))]), h('button', {
         className: 'end', 'aria-pressed': String(onlySelected),
         onclick: () => { onlySelected = !onlySelected; if (onlySelected) editing = false; drawChrome(); drawPanel(); meshLive(); view3d?.fit(); },
       }, t('onlySelected')));
@@ -392,7 +392,7 @@ function start(): void {
   }
 
   /** Mesh tab while editing the strips of a hairstyle. */
-  function drawStripPanel(style: 'female' | 'male'): void {
+  function drawStripPanel(style: StyleName): void {
     const p = store.project;
     const s = currentStrip();
     const update = (part: Partial<StripEdit>) => { const now = currentStrip(); if (now) saveStrip(p, style, { ...now, ...part }); };
@@ -439,8 +439,8 @@ function start(): void {
       pointRow(point, 'roll', 'pointRoll', POINT_ROLL, '°'),
       h('p', { className: 'note' }, t('pointNote')))] : [];
     const count = h('p', { className: 'note' });
-    const resetAll = h('button', { className: 'wide', title: t('h_resetStyle'), onclick: () => { p.edits[style] = []; strip = point = null; changed(); } }, t('resetStyle'));
-    syncPanel = () => { count.textContent = `${t('strips')}: ${(assets?.styles[style].strips.length ?? 0) + p.edits[style].reduce((n, e) => n + (e.id >= FIRST_ADDED ? 1 : e.gone ? -1 : 0), 0)}`; resetAll.disabled = !p.edits[style].length; };
+    const resetAll = h('button', { className: 'wide', title: t(style === 'custom' ? 'h_clearHair' : 'h_resetStyle'), onclick: () => { p.edits[style] = []; strip = point = null; changed(); } }, t(style === 'custom' ? 'clearHair' : 'resetStyle'));
+    syncPanel = () => { count.textContent = `${t('strips')}: ${(assets ? baseStrips(assets.styles, style).length : 0) + p.edits[style].reduce((n, e) => n + (e.id >= FIRST_ADDED ? 1 : e.gone ? -1 : 0), 0)}`; resetAll.disabled = !p.edits[style].length; };
     const original = s && strip! < FIRST_ADDED;
     panel.replaceChildren(...(drawing ? drawRows() : [
       group(original ? [t('g_strip'), resetButton(t('g_strip'), () => !p.edits[style].some((e) => e.id === strip), () => { p.edits[style] = p.edits[style].filter((e) => e.id !== strip); })] : t('g_strip'), ...rows),
@@ -494,13 +494,13 @@ function start(): void {
         name.value = card.name;
         // zones and strips point to cards by name
         if (!p.cards.some((c) => c.name === old)) for (const z of ZONES) if (hair[z] === CARD_CHOICE + old) hair[z] = CARD_CHOICE + card.name;
-        if (!p.cards.some((c) => c.name === old)) for (const e of [...p.edits.female, ...p.edits.male]) if (e.card === CARD_CHOICE + old) e.card = CARD_CHOICE + card.name;
+        if (!p.cards.some((c) => c.name === old)) for (const e of Object.values(p.edits).flat()) if (e.card === CARD_CHOICE + old) e.card = CARD_CHOICE + card.name;
         commit();
         preview.refresh();
       });
+      const strips = hair.style === 'cards' || !assets ? [] : [...baseStrips(assets.styles, hair.style), ...p.edits[hair.style].filter((e) => e.id >= FIRST_ADDED)];
+      const used = ZONES.filter((z) => strips.some((s) => zoneOf(s) === z));
       const zones = () => {
-        const strips = hair.style === 'cards' || !assets ? [] : [...assets.styles[hair.style].strips, ...p.edits[hair.style].filter((e) => e.id >= FIRST_ADDED)];
-        const used = ZONES.filter((z) => strips.some((s) => zoneOf(s) === z));
         const sizes = cardsByLayer(p.cards).map((l) => l.length);
         const names = [...new Set(p.cards.map((c) => c.name))];
         const options = [
@@ -516,7 +516,7 @@ function start(): void {
             select<EditMode>(t('editMode'), editMode, [['offset', t('offset')], ['match', t('match')]], (v) => { editMode = v; }, t('h_editMode')))
           : h('label', { className: 'row' }, h('span', { className: 'label' }, t('name')), name),
         ...(styled ? [group([t('g_hair'), resetKeys(t('g_hair'), hair, def.hair, 'length', 'width', 'volume', 'showHead')], hairParam('length', 'hairLength'), hairParam('width', 'hairWidth'), hairParam('volume', 'hairVolume'),
-          h('label', { className: 'check', title: t('h_showHead') }, headBox, t('showHead')), h('p', { className: 'note' }, t('hairNote'))), zones()] : []),
+          h('label', { className: 'check', title: t('h_showHead') }, headBox, t('showHead')), h('p', { className: 'note' }, t(used.length ? 'hairNote' : 'emptyNote'))), ...(used.length ? [zones()] : [])] : []),
         ...(tab === 'mesh' ? MESH_GROUPS : GROUPS)
           .map(([title, keys]) => [title, keys.filter((k) => !styled || !CURVE_KEYS.includes(k))] as const)
           .filter(([, keys]) => keys.length)
@@ -556,7 +556,7 @@ function start(): void {
           select(t('alphaMode'), p.mesh.alpha, [['mask', t('mask')], ['blend', t('blend')]], (v) => { p.mesh.alpha = v; commit(); meshLive(); }, t('h_alphaMode')),
           select(t('textures'), p.mesh.embedTextures ? 'in' : 'out', [['in', t('embedded')], ['out', t('separate')]], (v) => { p.mesh.embedTextures = v === 'in'; commit(); }),
           check('inZip'),
-          h('p', { className: 'note' }, `${t('glbShows')}: ${t(`s_${p.hair.style}`)}`),
+          h('p', { className: 'note' }, `${t('glbShows')}: ${t(`s_${exportStyle(p)}`)}`),
           h('div', { className: 'tools glb' },
             h('button', { onclick: () => void runGlb(false) }, t('exportGlbAll')),
             h('button', { onclick: () => void runGlb(true) }, t('exportGlbSel')))),

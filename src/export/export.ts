@@ -1,6 +1,6 @@
 import { zipSync } from 'fflate';
 import { assemble, mergeMeshes } from '../core/hair';
-import type { MapName, Project } from '../core/project';
+import { exportStyle, type MapName, type Project } from '../core/project';
 import type { HairRenderer } from '../render/renderer';
 import type { HairAssets } from '../ui/assets';
 import { writeGlb, type GlbSolid } from './glb';
@@ -72,6 +72,7 @@ function headSolid(p: Project, { head }: HairAssets): GlbSolid {
 }
 
 function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairAssets | null, only?: Set<number>): Bytes {
+  p.hair.style = exportStyle(p);
   renderer.setProject(p);
   const pieces = assemble(p, renderer.meshRects(), assets?.styles ?? null, only, assets?.skull);
   if (!pieces.length) throw new Error(only ? 'The selected cards are not used in this hairstyle.' : 'This hairstyle has no hair.');
@@ -80,7 +81,7 @@ function makeGlb(renderer: HairRenderer, p: Project, files: Files, assets: HairA
   const [color, normal] = glbJobs(p).map((j) => j.file);
   const embed = p.mesh.embedTextures;
   const objects = styled
-    ? [{ name: style === 'female' ? 'Hair_Female' : 'Hair_Male', mesh: mergeMeshes(pieces.map((x) => x.mesh)), x: 0 }]
+    ? [{ name: { custom: 'Hair', female: 'Hair_Female', male: 'Hair_Male' }[style], mesh: mergeMeshes(pieces.map((x) => x.mesh)), x: 0 }]
     : pieces.map(({ index, mesh, x }) => ({ name: p.cards[index].name, mesh, x }));
   return writeGlb(objects, {
     solid: styled && showHead && assets ? headSolid(p, assets) : undefined,

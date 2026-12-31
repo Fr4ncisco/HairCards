@@ -12,7 +12,7 @@ Make hair for your game characters without leaving the browser. HairCards genera
 ## Quick start
 
 1. Pick a card on the left and move the sliders on the right. Select several to edit them together.
-2. Press **3D** to see the cards, or try them on a head with **Female** and **Male**.
+2. Press **3D** for an empty head. Add hair with **Draw**, or choose **Female** or **Male** from the list.
 3. Press **Export ZIP** for the textures, or **Export > Export all** for the GLB.
 
 GLB files were checked in Blender 5.2. Unreal Engine has not been tested yet.
