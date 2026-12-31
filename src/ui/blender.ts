@@ -34,6 +34,21 @@ export function findLink(): { link: Link | null; fresh: boolean } {
   } catch { return { link: found ? { port: Number(found[1]), token: found[2] } : null, fresh: !!found }; }
 }
 
+/** Shares the connection between the tabs of this page, as Blender only opens one of them. `found` gets one from another tab. */
+export function shareLink(mine: () => Link | null, fresh: boolean, found: (link: Link) => void): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel(KEY);
+  const tell = () => { const link = mine(); if (link) channel.postMessage(link); };
+  channel.onmessage = ({ data }) => {
+    if (data === 'ask') { tell(); return; }
+    if (!Number.isInteger(data?.port) || typeof data.token !== 'string') return;
+    try { sessionStorage.setItem(KEY, `${data.port}.${data.token}`); } catch { /* this tab keeps it until it closes */ }
+    found({ port: data.port, token: data.token });
+  };
+  if (fresh) tell();
+  else if (!mine()) channel.postMessage('ask');
+}
+
 /** Header, JSON and binary parts in one message. Every part starts at a multiple of 4. */
 export function pack(info: object, parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const json = strToU8(JSON.stringify({ ...info, parts: parts.map((p) => p.byteLength) }));
@@ -84,3 +99,7 @@ export async function sendToBlender(link: Link, look: { alpha: 'mask' | 'blend';
 const PAGE = 'https://fr4ncisco.github.io/HairCards/';
 /** The add-on as Blender installs it. It opens the page it was downloaded from. */
 export const addonZip = (page = PAGE) => zipSync({ '__init__.py': strToU8(addon.replace(`PAGE = "${PAGE}"`, () => `PAGE = ${JSON.stringify(page)}`)), 'blender_manifest.toml': strToU8(manifest) }) as Uint8Array<ArrayBuffer>;
+
+const VERSION = /^version = "(.+)"/m.exec(manifest)![1];
+/** Link that Blender installs when it is dragged into its window. It takes the updates from the same place. */
+export const addonLink = (page: string) => `${page}addon/haircards_bridge-${VERSION}.zip?repository=./index.json&blender_version_min=4.2.0`;

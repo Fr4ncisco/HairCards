@@ -64,11 +64,11 @@ HairCards can put your textures on hair cards that you made or downloaded. It fi
 
 **With the Blender add-on** (Blender 4.2 or newer; tested in 5.2). Your mesh keeps its quads, weights, rig and old UVs.
 
-1. In the page, open **Export** and press **Download the add-on**. Drag the ZIP into the Blender window, or use **Edit > Preferences > Get Extensions > Install from Disk**. Do the same to update it.
+1. In the page, open **Export** and choose **Blender** and drag **Drag into Blender to install** into the Blender window. The first time, Blender asks to allow online access and to add the page as a repository; then drag the button again. This way Blender also finds the updates. Without online access, press **Download the add-on** and drag the ZIP into Blender. Use only one of the two ways: if you change, uninstall the other copy first.
 2. Select the hair and press **Send to HairCards** in the **HairCards** tab of the sidebar (N).
 3. Adjust it in the page and press **Export > Send to Blender**. The hair gets a new UV map and material. **Restore Original** puts the old ones back.
 
-To send hair made in the page, press **Open HairCards** in the same panel. It arrives as a new object, and sending it again replaces its mesh.
+To send hair made in the page, press **Open HairCards** in the same panel. It connects every open tab of the page with Blender. It arrives as a new object, and sending it again replaces its mesh.
 
 The material uses Dithered transparency, so the layers of hair are sorted correctly in EEVEE. A node group called *Hair shine* adds the band of light of real hair; set *Shine* to 0 to turn it off. It is only for Blender and is not part of the textures. To export from Blender as glTF or FBX, connect the color texture straight to Base Color first.
 
@@ -87,6 +87,7 @@ It works best with cards that have their own place in the UVs. Without useful UV
 - `src/export`: PNG encoder and ZIP.
 - `blender`: add-on that connects Blender with the page.
 - `src/ui`: interface. All text is in `src/ui/i18n.ts`.
+- `tools/addon-repo.ts`: makes the add-on file and the `index.json` that Blender reads, in every build. Raise `version` in `blender_manifest.toml` when the add-on changes.
 - `tools`: Blender scripts that generate the head (`build_head.py`), its distance grid (`build_skull.py`) and the hairstyle curves (`build_hair.py`) in `src/assets`. They read the GNM head (`gnm_head.npz` of [gnm-v4](https://huggingface.co/google/gnm-v4)). Only needed to change them.
 
 ## License
